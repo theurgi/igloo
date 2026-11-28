@@ -268,8 +268,16 @@ igloo's profiles and the user layer's; one a project declares may grant its own 
 - **A rule** is a `method`, one, a list or `"*"` for any, and a `path`, segments where `*` is any
   one segment, a last `**` any number of them, none included, and `""` the host's root. Fixed
   segments are compared as written, since services match them by case. The path is compared as the
-  request's is once every `.` and `..` is resolved; a path with a percent-escape or an empty segment
-  is refused. The request's query goes with it, each name and value encoded again.
+  request's is once every `.` and `..` is resolved, and a path with an empty segment is refused. The
+  request's query goes with it, each name and value encoded again.
+- **A percent-escape** in a path, as `heads%2Fmain` or `a%20b`, is decoded for matching and sent as
+  the client wrote it, so a fixed segment matches its escaped spelling too. An escaped `/` or `\`
+  leaves one segment, which some services read as several, so only a last `**` takes a segment
+  holding one; `*` and fixed segments do not, and a repository's name takes no escape at all. A path
+  is refused whatever the rules, with a reason naming the segment, if decoding could make it mean
+  another path: an escaped `%` (`%25`), a control character, bytes that are not UTF-8, or an escaped
+  `/` or `\` beside an empty segment, `.` or `..`. A read refused for its escape is refused, never
+  sent on without the key instead.
 - **`graphql.withheld`** on a `POST` rule makes it a GraphQL request's: the broker reads the body
   and sends it only if it holds queries alone, no mutation or subscription, and names none of the
   fields listed, each one that would return a credential. The request has to be one JSON object of
@@ -460,7 +468,8 @@ project's `tunnel` reaches `openrouter.ai`, and is refused where it does not
 - **Sets, per repository:**
   - `fetch`: `git clone`, `git fetch` and `git pull`.
   - `push`: `git push`. A push to a repository not listed for it is refused at the first request git
-    makes for it, before anything is sent.
+    makes for it, before anything is sent. And deleting a branch or a tag through the REST API,
+    `DELETE repos/<owner>/<repo>/git/refs/<ref>`, which `git push --delete` does over git.
   - `read`: through the REST API, with `GET` or `HEAD`, anything under `repos/<owner>/<repo>/`, with
     its query; and the API's root, where GitHub gives a token's scopes.
   - `issues`, `pulls` and `releases`: writing through the REST API anywhere under `issues/`,
@@ -479,8 +488,9 @@ project's `tunnel` reaches `openrouter.ai`, and is refused where it does not
   `repos/*/*/pulls/*/codespaces`, which `pulls` would admit: a machine of its own, billed to the
   token's account, running the pull request's branch. And, by omission, every write no set lists,
   even where the token could make it: a repository's settings, collaborators, webhooks, deploy keys,
-  Actions secrets, variables and runners, its contents and refs and its labels; and everything
-  outside `repos/` but the root and `graphql`, `gists`, `user/repos` and `search` among it.
+  Actions secrets, variables and runners, its contents, its refs but their deletion, and its labels;
+  and everything outside `repos/` but the root and `graphql`, `gists`, `user/repos` and `search`
+  among it.
 - **Placeholder:** `GH_TOKEN`, for GitHub's CLI, `gh`, which makes no request without a token.
 - **Grant:** a repository read and one worked on, with GraphQL for `gh`:
 
@@ -541,14 +551,14 @@ REST API work for a repository listed for their set: `gh release create`, assets
 `gh release upload`, `gh release edit` and `gh release delete` for `releases`, and `gh run rerun`,
 `gh run cancel` and `gh workflow run` for `actions`. `gh label`, `gh run delete`,
 `gh workflow enable` and `disable`, `gh cache delete`, `gh secret` and `gh variable` write what is
-refused. So does deleting a ref through the API, which `gh release delete --cleanup-tag` and
-`gh pr close --delete-branch` do after their own work: the release is deleted and the pull request
-closed, and the tag or branch is left for `git push origin :<ref>` to delete. GitHub serves a run's
-logs and a release's assets as redirects to signed URLs on other hosts, which the broker passes back
-for the guest to follow through the tunnel; under `restricted`, list those hosts in `tunnel`.
-`gh run view --log` and `--log-failed` read a run's log archive from
-`results-receiver.actions.githubusercontent.com`, and `gh release download` reads an asset from
-`release-assets.githubusercontent.com`.
+refused. `gh pr merge --delete-branch`, `gh pr close --delete-branch` and
+`gh release delete --cleanup-tag` delete a ref through the API after their own work, which needs
+`push`; without it, the pull request is merged or closed, or the release deleted, and the deletion
+is refused, leaving the branch or tag. GitHub serves a run's logs and a release's assets as
+redirects to signed URLs on other hosts, which the broker passes back for the guest to follow
+through the tunnel; under `restricted`, list those hosts in `tunnel`. `gh run view --log` and
+`--log-failed` read a run's log archive from `results-receiver.actions.githubusercontent.com`, and
+`gh release download` reads an asset from `release-assets.githubusercontent.com`.
 
 GitHub names the next page of a repository's listing by the repository's number, which no grant
 names. On an answer for a listed repository, the broker puts each such link back in the
@@ -999,8 +1009,9 @@ that way, since it never enters the guest.
   reach. GitHub redirects it to one of a set of numbered storage hosts,
   `productionresultssa<n>.blob.core.windows.net`, which differs from job to job, and `tunnel` names
   hosts exactly. A whole run's log archive comes from one host that can be listed.
-- A path holding a percent-escape is refused, so an API read naming a branch with a `/` in it, as
-  `branches/feature%2Fx`, is refused.
+- An escaped `/` in a path is taken only where a rule's last `**` covers it. For `github`, every
+  read is under `repos/<owner>/<repo>/**`, so `branches/feature%2Fx` is read, but a rule of another
+  profile that ends `*` refuses `feature%2Fx` there.
 - A client that verifies against a list of certificate authorities of its own, rather than the
   system's, does not trust the broker's, and fails to reach any name the broker answers. Node and
   Bun read `NODE_EXTRA_CA_CERTS`, and certifi `NIX_SSL_CERT_FILE`, which the guest sets; point any

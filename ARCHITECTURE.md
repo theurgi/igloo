@@ -287,15 +287,22 @@ its ref advertisement as well as at the push, to `https://<host>/<repository>.gi
 (`gitReader`). For a model server, a request on loopback, at the port its grant names
 (`routeModelServer`). Nothing the guest sends reaches the upstream URL but a profile request's path
 and its query: the query rebuilt so that each name and value is encoded, and the path's segments as
-the URL parser left them, with every `.` and `..` resolved, so that the path sent is the one the
-rule was matched against. A GraphQL request at a profile's rule goes without its query, since a
-server may take an operation from it in place of the body that was read. A path holding a
-percent-escape or an empty segment is refused, but for the one ending a host's root, and so is a
-profile request no chosen rule allows or a `deny` rule matches: for igloo's `github`, every write
-past what its sets list, a repository's settings, collaborators, webhooks, deploy keys, Actions
-secrets and variables and runner registration among them, and a Codespace made from a pull request,
-its `deny` rule; for igloo's `runpod`, what reaches past what the account runs to who may use it,
-its organization's members, invitations, groups and roles, the account's SSH keys, sign-in attempts,
+the URL parser left them, with every `.` and `..` resolved, escaped ones included, so that the path
+sent is the one the rule was matched against. Rules are matched against each segment decoded, and
+the path goes as written, so a percent-escape means to the rule what it means to the upstream.
+Refused is an escape decoding could make mean another path, whichever parser reads it
+(`decodedSegment`): an escaped `%`, a control character, bytes that are not UTF-8, and an escaped
+`/` or `\` around an empty segment, `.` or `..`. An escaped `/` or `\` otherwise makes one segment
+here and may make several upstream, so only a rule's last `**` takes it, and a repository's name
+takes no escape (`matchPath`, `gitReader`). A read refused for its escape is not sent on without a
+credential instead (`decideAddressed`). A GraphQL request at a profile's rule goes without its
+query, since a server may take an operation from it in place of the body that was read. A path
+holding an empty segment is refused, but for the one ending a host's root, and so is a profile
+request no chosen rule allows or a `deny` rule matches: for igloo's `github`, every write past what
+its sets list, a repository's settings, collaborators, webhooks, deploy keys, Actions secrets and
+variables and runner registration among them, and a Codespace made from a pull request, its `deny`
+rule; for igloo's `runpod`, what reaches past what the account runs to who may use it, its
+organization's members, invitations, groups and roles, the account's SSH keys, sign-in attempts,
 tags, cost centres and ECR delegations. Which sets a profile grant holds, for the whole account and
 for each repository, and so which hosts and rules, is the credential's choice, made in policy
 (`Config.compose`); a set not chosen and a host no chosen set reaches never reach the broker

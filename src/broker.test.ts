@@ -191,9 +191,26 @@ describe('git’s reader, on what it refuses', () => {
     assert.strictEqual(unsent(advertise('/you/api/../../x/info/refs')), 403)
   })
 
-  it('refuses percent-encoding rather than deciding what it meant', () => {
-    assert.strictEqual(outcome(advertise('/you/%61pi/info/refs')), 400)
-    assert.strictEqual(outcome(advertise('/you/api%2f../info/refs')), 400)
+  it('refuses a percent-escape in the repository, rather than deciding what it meant', () => {
+    for (const path of [
+      '/you/%61pi/info/refs',
+      '/you/api%2f../info/refs',
+      '/%79ou/api/info/refs',
+    ]) {
+      const refused = advertise(path)
+      assert.strictEqual(outcome(refused), 403, path)
+      assert.isTrue(refused._tag === 'Deny' && refused.escaped === true, path)
+    }
+  })
+
+  it('reads its endpoint decoded, so an escape cannot take a push past it', () => {
+    const push = Broker.decideAddressed(
+      grants,
+      'POST',
+      'https://github.com/you/api/git-receive-pac%6B',
+    )
+    assert.strictEqual(outcome(push), 403)
+    assert.include(push._tag === 'Deny' ? push.reason : '', 'not push to it')
   })
 
   it('refuses an empty path segment', () => {
@@ -317,7 +334,7 @@ describe('Broker.decideAddressed', () => {
     )
     assert.strictEqual(
       outcome(addressed('https://github.com/you/api%2Fx/info/refs?service=git-upload-pack')),
-      400,
+      403,
     )
   })
 
@@ -829,7 +846,7 @@ describe('Broker.decideAddressed, on how a refusal is written', () => {
       ['GET', 'https://api.github.com/repos/you'],
       ['GET', 'https://api.github.com/graphql'],
       ['OPTIONS', 'https://api.github.com/repos/you/api'],
-      ['DELETE', 'https://api.github.com/repos/you/web/git/refs/tags%2Fv1'],
+      ['DELETE', 'https://api.github.com/repos/you/api/git/refs/tags%2Fv1'],
       ['GET', 'https://api.github.com/repos//api'],
       ['POST', 'https://api.github.com/repos/you/web/pulls/1/codespaces'],
       ['POST', 'https://uploads.github.com/repos/you/api/releases/1/assets'],
@@ -3746,9 +3763,9 @@ describe('Broker.serveRequests, on how a refusal is written', () => {
           ],
           [
             'DELETE',
-            '/api.github.com/repos/you/web/git/refs/tags%2Fv1',
-            400,
-            'percent-encoding is not accepted in a path',
+            '/api.github.com/repos/you/api/git/refs/tags%2Fv1',
+            405,
+            'DELETE /repos/you/api/git/refs/tags%2Fv1 is not something this VM may do through api.github.com, which allows GET, HEAD there',
           ],
           [
             'POST',
@@ -6212,14 +6229,159 @@ describe('Broker.decideAddressed, for a profile grant', () => {
     assert.strictEqual(outcome(addressed('GET', 'https://api.example.com/x')), 403)
   })
 
-  it('refuses a percent-escape, and sends a path with every dot segment resolved', () => {
-    assert.strictEqual(outcome(addressed('GET', 'https://api.example.com/v1/a%2Fb')), 400)
-    const resolved = addressed('POST', 'https://api.example.com/v1/x/../items')
-    assert.strictEqual(
-      resolved._tag === 'Profile' ? resolved.upstream : resolved._tag,
-      'https://api.example.com/v1/items',
-    )
+  it('sends a path with every dot segment resolved, escaped ones too', () => {
+    for (const path of ['v1/x/../items', 'v1/x/%2e%2E/items', 'v1/x/.%2E/items']) {
+      const resolved = addressed('POST', `https://api.example.com/${path}`)
+      assert.strictEqual(upstreamOf(resolved), 'https://api.example.com/v1/items', path)
+    }
     assert.strictEqual(outcome(addressed('POST', 'https://api.example.com/v1/../v2/items')), 403)
+    assert.strictEqual(
+      outcome(addressed('POST', 'https://api.example.com/v1/%2E%2E/v2/items')),
+      403,
+    )
+  })
+
+  describe('on a percent-escaped path', () => {
+    /** Whether a decision is a refusal for its path's escape. */
+    const escaped = (decision: Broker.Decision): boolean =>
+      decision._tag === 'Deny' && decision.escaped === true
+
+    it('matches the decoded path, and sends the path as the guest wrote it', () => {
+      for (const [method, path] of [
+        ['GET', 'v1/a%20b'],
+        ['GET', 'v1/caf%C3%A9'],
+        ['GET', 'v1/README%2Emd'],
+        ['GET', 'v1/a%3Fb%23c'],
+        ['POST', 'v1/ite%6Ds'],
+        ['DELETE', 'v1/items/a%20b'],
+      ] as const) {
+        const decided = addressed(method, `https://api.example.com/${path}`)
+        assert.strictEqual(
+          upstreamOf(decided),
+          `https://api.example.com/${path}`,
+          `${method} ${path}`,
+        )
+      }
+    })
+
+    it('takes an escaped / or \\ only where a last ** takes the segment', () => {
+      for (const path of [
+        'v1/heads%2Fmain',
+        'v1/a/b%2Fc%2Fd',
+        'v1/a%2fb',
+        'v1/a%5Cb',
+        'v1/a%5cb',
+      ]) {
+        assert.strictEqual(
+          upstreamOf(addressed('GET', `https://api.example.com/${path}`)),
+          `https://api.example.com/${path}`,
+          path,
+        )
+      }
+      for (const path of ['v1/items/a%2Fb', 'v1/items/a%5Cb', 'v1/items/a%2fb']) {
+        const refused = addressed('DELETE', `https://api.example.com/${path}`)
+        assert.strictEqual(outcome(refused), 403, path)
+        assert.isTrue(escaped(refused), path)
+        assert.include(refused._tag === 'Deny' ? refused.reason : '', "only a rule's last **", path)
+      }
+    })
+
+    it('refuses an escape that decoding could make mean another path', () => {
+      for (const path of [
+        'v1/a%2F..%2F..%2Fsecret',
+        'v1/a%2F.',
+        'v1/..%5Csecret',
+        'v1/a%2f..',
+        'v1/a%2F%2Fb',
+        'v1/%2F',
+        'v1/a%252Fb',
+        'v1/a%25',
+        'v1/a%2525',
+        'v1/a%00b',
+        'v1/a%0Ab',
+        'v1/a%0d%0aX-Injected:%201',
+        'v1/a%7F',
+        'v1/%FF',
+        'v1/%C3',
+        'v1/%E2%82',
+        'v1/a%zz',
+        'v1/a%',
+      ]) {
+        const refused = addressed('GET', `https://api.example.com/${path}`, 'any')
+        assert.strictEqual(outcome(refused), 403, path)
+        assert.isTrue(escaped(refused), path)
+      }
+    })
+
+    it('names the escape in its refusal', () => {
+      const refused = addressed('GET', 'https://api.example.com/v1/a%252Fb')
+      assert.include(refused._tag === 'Deny' ? refused.reason : '', 'a%252Fb')
+    })
+
+    it('lets a deny rule match through an escape', () => {
+      for (const path of ['v1/items/7/ke%79s', 'v1/items/7/keys/a%2Fb', 'v1/items/7%2Fx/keys']) {
+        const denied = addressed('GET', `https://api.example.com/${path}`)
+        assert.strictEqual(outcome(denied), 403, path)
+        assert.include(denied._tag === 'Deny' ? denied.reason : '', 'deny rule', path)
+      }
+    })
+
+    it('sends no read refused for its escape on without a credential', () => {
+      const refused = addressed('DELETE', 'https://api.example.com/v1/items/a%2Fb', 'any')
+      assert.isTrue(escaped(refused))
+      const read = addressed('GET', 'https://api.example.com/v1/a%2F..%2Fb', 'any')
+      assert.isTrue(escaped(read))
+    })
+
+    it('still sends a read no rule covers on without one, its escape harmless', () => {
+      const decided = addressed('GET', 'https://api.example.com/other/a%20b%2Fc', 'any')
+      assert.strictEqual(decided._tag, 'Anonymous')
+      assert.strictEqual(upstreamOf(decided), 'https://api.example.com/other/a%20b%2Fc')
+    })
+
+    describe('at GitHub', () => {
+      const granted = [github({ 'you/api': ['fetch', 'read'], 'you/web': writes() })]
+      const at = (method: string, path: string) =>
+        Broker.decideAddressed(granted, method, `https://api.github.com/${path}`, 'any')
+
+      it('reads a ref escaped as one segment with the credential', () => {
+        const read = at('GET', 'repos/you/api/git/ref/heads%2Fmain')
+        assert.strictEqual(read._tag, 'Profile')
+        assert.strictEqual(
+          upstreamOf(read),
+          'https://api.github.com/repos/you/api/git/ref/heads%2Fmain',
+        )
+      })
+
+      it('deletes a branch or a tag under push, as gh pr merge --delete-branch does', () => {
+        for (const ref of ['heads%2Ffeature%2Fx', 'tags%2Fv1', 'heads/feature']) {
+          const deleted = at('DELETE', `repos/you/web/git/refs/${ref}`)
+          assert.strictEqual(deleted._tag === 'Profile' ? deleted.set : deleted._tag, 'push', ref)
+          assert.strictEqual(
+            upstreamOf(deleted),
+            `https://api.github.com/repos/you/web/git/refs/${ref}`,
+          )
+        }
+        assert.strictEqual(outcome(at('DELETE', 'repos/you/api/git/refs/heads%2Ffeature')), 405)
+      })
+
+      it('refuses an escape in the repository, and sends it nowhere without the credential', () => {
+        for (const path of ['repos/yo%75/api/issues', 'repos/you/ap%69', 'repos/you%2Fapi/x']) {
+          const refused = at('GET', path)
+          assert.strictEqual(outcome(refused), 403, path)
+          assert.isTrue(escaped(refused), path)
+        }
+      })
+
+      it('refuses an escaped climb out of the repository a rule matched', () => {
+        const climbed = at('GET', 'repos/you/api/issues/..%2F..%2F..%2Fsomeone%2Felse')
+        assert.isTrue(escaped(climbed))
+        // Resolved by the URL parser, so the repository matched is the one sent.
+        const resolved = at('GET', 'repos/you/api/issues/%2E%2E/%2E%2E/%2E%2E/someone/else')
+        assert.strictEqual(resolved._tag, 'Anonymous')
+        assert.strictEqual(upstreamOf(resolved), 'https://api.github.com/repos/someone/else')
+      })
+    })
   })
 
   it('reads a path ending in a git endpoint as the profile’s, not as git', () => {

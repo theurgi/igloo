@@ -788,6 +788,11 @@ export type Decision =
        * rather than only inside a sentence.
        */
       readonly asked?: Asked
+      /**
+       * Set where a percent-escape in the path is why it was refused, so that
+       * it is not sent on without a credential instead (`decideAddressed`).
+       */
+      readonly escaped?: true
       /** Set for a request addressed to one of `jsonNames`, whose refusal is written in JSON. */
       readonly json?: true
       readonly reason: string
@@ -806,6 +811,15 @@ const deny = (status: number, reason: string, asked?: Asked): Decision => ({
   ...(asked === undefined ? {} : { asked }),
   reason,
   status,
+})
+
+/** A refusal for a percent-escape in the path, which no read without a credential stands in for. */
+const denyEscape = (reason: string, asked?: Asked): Decision => ({
+  _tag: 'Deny',
+  ...(asked === undefined ? {} : { asked }),
+  escaped: true,
+  reason,
+  status: 403,
 })
 
 /**
@@ -1019,44 +1033,72 @@ const sendsBody = (operation: Operation): boolean =>
 const methodOf = (operation: ModelServerOperation): 'GET' | 'POST' =>
   sendsBody(operation) ? 'POST' : 'GET'
 
+/** An escaped `/` or `\`, as a decoded segment holds one. */
+const SEPARATOR = /[/\\]/
+
 /**
- * Whether `pattern`, a rule's path, matches `path`, a sequence of segments: `*`
- * any one segment, a last `**` any number of them, none included, `""` the
- * root alone, `{repo}` the `width` segments of a repository, and every other
- * segment compared as written. Where it does, the repository `{repo}` stood
- * for, as the request spelled it, and where in `path` it starts.
+ * Whether `pattern`, a rule's path, matches a request's path, its segments
+ * `decoded` and as `written`: `*` any one segment, a last `**` any number of
+ * them, none included, `""` the root alone, `{repo}` the `width` segments of a
+ * repository, and every other segment compared, decoded, as written in the
+ * rule. Where it does, the repository `{repo}` stood for, as the request
+ * spelled it, and where in the path it starts.
+ *
+ * A segment holding an escaped `/` or `\` is one segment here and may be
+ * several to the upstream, so only a last `**`, which takes any number, may
+ * take it; and a repository's name takes no escape at all. Where either is
+ * all that keeps the pattern from matching, the reason is returned as
+ * `escaped`.
  */
 const matchPath = (
   pattern: string,
-  path: readonly string[],
+  decoded: readonly string[],
+  written: readonly string[],
   width: number,
-): { readonly repo?: { readonly asked: string; readonly start: number } } | undefined => {
-  const written = pattern === '' ? [] : pattern.split('/')
-  const start = written.indexOf(repoSegment)
+):
+  | { readonly repo?: { readonly asked: string; readonly start: number } }
+  | { readonly escaped: string }
+  | undefined => {
+  const parts = pattern === '' ? [] : pattern.split('/')
+  const start = parts.indexOf(repoSegment)
   const segments =
     start < 0
-      ? written
+      ? parts
       : [
-          ...written.slice(0, start),
+          ...parts.slice(0, start),
           ...Array.from({ length: width }, () => '*'),
-          ...written.slice(start + 1),
+          ...parts.slice(start + 1),
         ]
   const open = segments.at(-1) === '**'
   const fixed = open ? segments.slice(0, -1) : segments
   const matches =
-    (open ? path.length >= fixed.length : path.length === fixed.length) &&
-    fixed.every((segment, at) => segment === '*' || segment === path[at])
+    (open ? decoded.length >= fixed.length : decoded.length === fixed.length) &&
+    fixed.every((segment, at) => segment === '*' || segment === decoded[at])
   if (!matches) return undefined
-  return start < 0 ? {} : { repo: { asked: path.slice(start, start + width).join('/'), start } }
+  const split = fixed.findIndex((_, at) => SEPARATOR.test(decoded[at] ?? ''))
+  if (split >= 0) {
+    return {
+      escaped: `${written[split] ?? ''} escapes a / or \\, which only a rule's last ** may take`,
+    }
+  }
+  if (start < 0) return {}
+  const repo = written.slice(start, start + width)
+  const escape = repo.find(segment => segment.includes('%'))
+  if (escape !== undefined) {
+    return { escaped: `${escape} is part of a repository's name, which takes no percent-escape` }
+  }
+  return { repo: { asked: repo.join('/'), start } }
 }
 
-/** Whether `pattern`, a path naming no repository, matches `path`. */
-const pathMatches = (pattern: string, path: readonly string[]): boolean =>
-  matchPath(pattern, path, 0) !== undefined
-
-/** Whether `rule` matches a request by `method` at `path`, a sequence of segments. */
-const ruleMatches = (rule: PathRule, method: string, path: readonly string[]): boolean =>
-  (rule.method === '*' || rule.method.includes(method)) && pathMatches(rule.path, path)
+/** Whether `rule` matches a request by `method` at a path, escapes or not. */
+const ruleMatches = (
+  rule: PathRule,
+  method: string,
+  decoded: readonly string[],
+  written: readonly string[],
+): boolean =>
+  (rule.method === '*' || rule.method.includes(method)) &&
+  matchPath(rule.path, decoded, written, 0) !== undefined
 
 /** A rule as the log and a refusal name it: `GET,HEAD v2/**`, the root as `/`, a git rule as `git fetch`. */
 export const ruleText = (rule: Rule): string =>
@@ -1094,21 +1136,25 @@ const shownRepo = (grant: ProfileGrant, asked: string): string =>
  * before one with GraphQL's, since a request any rule allows unread is
  * allowed.
  *
- * The upstream is the host and the request's path, segment by segment —
- * `decide` has refused a percent-escape and an empty segment, and the URL
- * parser has resolved every `.` and `..`, so the path sent is the one the
- * rule matched — with a repository spelled as the grant spells it, and its
- * query, rebuilt so that each name and value is encoded. A GraphQL request
- * goes without its query, since a server may take an operation from the query
- * in place of the body that was read.
+ * Rules are matched against the path's segments `decoded`, and the upstream
+ * is the host and the path's segments as `written` — `decide` has refused
+ * an empty segment and any escape decoding could make mean another path
+ * (`decodedSegment`), and the URL parser has resolved every `.` and `..`, so
+ * the path sent is the one the rule matched, as the upstream decodes it —
+ * with a repository spelled as the grant spells it, and its query, rebuilt so
+ * that each name and value is encoded. A GraphQL request goes without its
+ * query, since a server may take an operation from the query in place of the
+ * body that was read.
  */
 const routeProfile = (
   grants: readonly Grant[],
   method: string,
-  segments: readonly string[],
+  decoded: readonly string[],
+  written: readonly string[],
   query: URLSearchParams,
 ): Decision | undefined => {
-  const [host, ...rest] = segments
+  const [host, ...rest] = decoded
+  const sentRest = written.slice(1)
   if (host === undefined) return undefined
   const lowered = host.toLowerCase()
   const grant = grants
@@ -1117,8 +1163,8 @@ const routeProfile = (
   const at = grant?.hosts[lowered]
   if (grant === undefined || at === undefined) return undefined
 
-  const path = `/${rest.join('/')}`
-  const denied = at.deny.find(rule => ruleMatches(rule, method, rest))
+  const path = `/${sentRest.join('/')}`
+  const denied = at.deny.find(rule => ruleMatches(rule, method, rest, sentRest))
   if (denied !== undefined) {
     return deny(
       403,
@@ -1127,7 +1173,7 @@ const routeProfile = (
     )
   }
   if (at.allow.some(rule => 'git' in rule)) {
-    const git = gitReader(grant, lowered, at, method, rest, query.get('service'))
+    const git = gitReader(grant, lowered, at, method, rest, sentRest, query.get('service'))
     if (git !== undefined) return git
   }
 
@@ -1135,6 +1181,7 @@ const routeProfile = (
   // rule naming one counting only where the grant lists it for its set.
   const width = grant.repository?.segments ?? 0
   let unlisted: string | undefined
+  let escaped: string | undefined
   const named = at.allow.flatMap(
     (
       rule,
@@ -1143,8 +1190,12 @@ const routeProfile = (
       readonly rule: PathRule & { readonly set: string }
     }[] => {
       if ('git' in rule) return []
-      const matched = matchPath(rule.path, rest, width)
+      const matched = matchPath(rule.path, rest, sentRest, width)
       if (matched === undefined) return []
+      if ('escaped' in matched) {
+        if (rule.method === '*' || rule.method.includes(method)) escaped = matched.escaped
+        return []
+      }
       if (matched.repo === undefined) return [{ rule }]
       const repo = grantedRepo(grant, matched.repo.asked, rule.set)
       if (repo !== undefined) return [{ repo: { ...matched.repo, granted: repo }, rule }]
@@ -1158,6 +1209,11 @@ const routeProfile = (
   const chosen =
     matching.find(({ rule }) => rule.graphql === undefined && rule.mcp === undefined) ?? matching[0]
   if (chosen === undefined) {
+    if (escaped !== undefined) {
+      return denyEscape(`${method} ${path} is refused at ${lowered}: ${escaped}`, {
+        host: lowered,
+      })
+    }
     // A path a chosen rule names, by other methods: a `*` rule would have
     // matched any.
     const methods = [
@@ -1185,11 +1241,11 @@ const routeProfile = (
   const { repo, rule } = chosen
   const sent =
     repo === undefined
-      ? rest
+      ? sentRest
       : [
-          ...rest.slice(0, repo.start),
+          ...sentRest.slice(0, repo.start),
           ...repo.granted.split('/'),
-          ...rest.slice(repo.start + width),
+          ...sentRest.slice(repo.start + width),
         ]
   const filter = rule.graphql === undefined ? new URLSearchParams(query).toString() : ''
   // An MCP endpoint's rules in every set are one list of what a message may
@@ -1235,7 +1291,9 @@ const routeProfile = (
  *
  * The repository is exactly the path before the endpoint, with or without
  * `.git`; anything longer or shorter is not a shape this serves, which is
- * also what makes `..` unreachable. The upstream is built from the grant's
+ * also what makes `..` unreachable; it takes no percent-escape, its
+ * segments `decoded` and as `written` naming it alike. The endpoint is read
+ * decoded, so an escape cannot move a push past this reader. The upstream is built from the grant's
  * spelling and a fixed template, `https://<host>/<repo>.git/<endpoint>`: the
  * request decided which repository applies and nothing else.
  */
@@ -1245,6 +1303,7 @@ const gitReader = (
   at: ProfileHost,
   method: string,
   rest: readonly string[],
+  written: readonly string[],
   service: string | null,
 ): Decision | undefined => {
   const last = rest.at(-1)
@@ -1271,6 +1330,12 @@ const gitReader = (
     return deny(
       404,
       `a git URL at ${host} is /<repository>/…, and a repository here is ${String(width)} segments`,
+    )
+  }
+  const escape = written.slice(0, head.length).find(segment => segment.includes('%'))
+  if (escape !== undefined) {
+    return denyEscape(
+      `${escape} is part of a repository's name at ${host}, which takes no percent-escape`,
     )
   }
   const asked = withoutGit(head.join('/'))
@@ -1406,26 +1471,57 @@ const route = (
 ): Decision => {
   if (grants.length === 0) return deny(403, 'this VM has no brokered credential')
 
-  // Refused rather than decoded. A repository name never needs an escape, so the
-  // only thing percent-encoding can express here is a segment that means one
-  // thing to this matcher and another to whatever decodes it later.
-  if (url.pathname.includes('%')) return deny(400, 'percent-encoding is not accepted in a path')
-
   // A host's root, `/<host>/`, is the host alone: the one place an empty
   // segment is the path's own rather than a gap in it.
-  const segments = url.pathname
+  const written = url.pathname
     .replace(/^(\/[^/]+)\/$/, '$1')
     .split('/')
     .slice(1)
-  if (segments.some(segment => segment === '')) return deny(404, 'empty path segment')
+  if (written.some(segment => segment === '')) return deny(404, 'empty path segment')
+  const decoded: string[] = []
+  for (const segment of written) {
+    const read = decodedSegment(segment)
+    if (typeof read !== 'string') return denyEscape(`${segment} ${read.refused}`)
+    decoded.push(read)
+  }
 
   // A profile's host by its name, where the request was addressed to one,
   // and a model server by its path.
-  const profile = addressed ? routeProfile(grants, method, segments, url.searchParams) : undefined
+  const profile = addressed
+    ? routeProfile(grants, method, decoded, written, url.searchParams)
+    : undefined
   if (profile !== undefined) return profile
-  const local = routeModelServer(grants, method, segments)
+  const local = routeModelServer(grants, method, decoded)
   if (local !== undefined) return local
   return deny(404, 'not an endpoint this broker serves')
+}
+
+/**
+ * A path's segment, decoded, or why its escapes are refused: each is one that
+ * decoding could make mean another path, whichever parser reads it. An escaped
+ * `%` reads differently decoded once and twice; a control character or bytes
+ * that are not UTF-8 are no name a rule could write; and an escaped `/` or `\`
+ * that hides an empty segment, `.` or `..` is a path the URL parser has not
+ * resolved and an upstream may.
+ */
+const decodedSegment = (segment: string): string | { readonly refused: string } => {
+  if (!segment.includes('%')) return segment
+  if (/%25/i.test(segment)) return { refused: 'escapes a %, which decodes differently twice' }
+  let decoded: string
+  try {
+    decoded = decodeURIComponent(segment)
+  } catch {
+    return { refused: 'holds a malformed escape, or one that is not UTF-8' }
+  }
+  // oxlint-disable-next-line no-control-regex -- control characters are what it looks for
+  if (/[\u0000-\u001f\u007f]/.test(decoded)) return { refused: 'escapes a control character' }
+  if (
+    SEPARATOR.test(decoded) &&
+    decoded.split(SEPARATOR).some(piece => ['', '.', '..'].includes(piece))
+  ) {
+    return { refused: 'escapes a / or \\ around an empty segment, . or ..' }
+  }
+  return decoded
 }
 
 /**
@@ -1442,7 +1538,8 @@ const route = (
  * tunnel itself had the broker not answered the name, and nothing is added to
  * it. Its path and query go as the guest sent them, since no grant is being
  * matched against them. Anything else no grant serves is refused as `decide`
- * refuses it.
+ * refuses it, and so is a read refused for an escape in its path, which would
+ * otherwise go without the credential a rule would send were it unescaped.
  *
  * `url` is the request URL as received, whose authority is the request's
  * `Host`.
@@ -1472,6 +1569,7 @@ export const decideAddressed = (
   }
   const granted = decideAt(grants, method, `/${name}${parsed.pathname}${parsed.search}`, true)
   if (granted._tag !== 'Deny') return granted
+  if (granted.escaped === true) return granted
 
   const operation = readOf(method, parsed)
   if (operation === undefined) return granted

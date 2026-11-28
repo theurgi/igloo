@@ -9,8 +9,8 @@
 #
 # The writes are what GitHub's CLI makes: issues and pull requests, with
 # their comments, labels, reviews and merges; releases and their assets; a
-# workflow run's rerun and cancel, and a workflow's dispatch; and a commit's
-# statuses and checks. Left out, so refused whatever is chosen, is the rest
+# workflow run's rerun and cancel, and a workflow's dispatch; a commit's
+# statuses and checks; and, under `push`, a ref's deletion. Left out, so refused whatever is chosen, is the rest
 # of what a token that writes a repository may write, each of which reaches
 # past the repository: its settings, collaborators, webhooks, deploy keys,
 # Actions secrets and variables, and runner registration, to the people it
@@ -46,6 +46,15 @@ in
 
   allow.fetch."github.com" = [ { git = "fetch"; } ];
   allow.push."github.com" = [ { git = "push"; } ];
+  # Deleting a ref is what `git push --delete` does; GitHub's CLI deletes a
+  # merged pull request's branch this way, the ref escaped as one segment
+  # (`heads%2F<branch>`).
+  allow.push."api.github.com" = [
+    {
+      method = "DELETE";
+      path = "repos/{repo}/git/refs/**";
+    }
+  ];
   # The API's root names its endpoints and, asked with a token, that token's
   # scopes, which is what `gh auth status` reads.
   allow.read."api.github.com" = [

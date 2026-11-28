@@ -121,7 +121,6 @@
     "POST repos/{owner}/{repo}/git/blobs",
     "POST repos/{owner}/{repo}/git/commits",
     "POST repos/{owner}/{repo}/git/refs",
-    "DELETE repos/{owner}/{repo}/git/refs/{ref}",
     "PATCH repos/{owner}/{repo}/git/refs/{ref}",
     "POST repos/{owner}/{repo}/git/tags",
     "POST repos/{owner}/{repo}/git/trees",
