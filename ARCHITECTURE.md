@@ -131,7 +131,8 @@ old values until it stops.
 
 ## The modules
 
-Every module but `index.ts` has its tests beside it, in `src/<Module>.test.ts`.
+Every module but `index.ts` has its tests beside it, in `src/<Module>.test.ts`; the broker also has
+property tests, in `src/broker.property.test.ts`.
 
 | Module                         | What it does                                                                                     |
 | ------------------------------ | ------------------------------------------------------------------------------------------------ |

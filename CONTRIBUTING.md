@@ -48,6 +48,21 @@ This runs four steps in turn, and stops at the first that fails:
 - `test`: vitest, over `src/**/*.test.ts`. It runs on Bun even where `node` is on `PATH`, as
   `bunfig.toml` sets, since the tests use Bun's own APIs.
 
+### Property tests
+
+`src/broker.property.test.ts` states rules about what the broker reads from the guest and has
+fast-check generate input trying to break them: request targets, headers, `CONNECT` lines,
+addresses, GraphQL documents, ClientHellos and MCP messages. Each property runs 200 times in the
+gate, on fresh input each time. To run them longer:
+
+```sh
+IGLOO_PROPERTY_RUNS=20000 bun run test src/broker.property.test.ts
+```
+
+A failure prints a counterexample, already shrunk, and the `seed` that produced it. Rerun with
+`IGLOO_PROPERTY_SEED=<seed>` to get the same input again. A counterexample that shows a bug in the
+broker goes into `src/broker.test.ts` as an ordinary unit test, beside the fix.
+
 Lint denies warnings, so a new one fails the gate. Fix it in the code. Where a rule is wrong for
 this code, configure it in `.oxlintrc.json`, with a comment giving the reason. Where it is wrong for
 one line, suppress it there, with the reason after `--`:
@@ -214,7 +229,8 @@ output before attaching any of it to an issue all the same.
 `effect`, `@effect/platform-bun` and `@effect/vitest` are pinned to one exact version, and move
 together: a bump changes all three at once, to the same version. `@effect/tsgo`, which patches
 TypeScript and oxlint, is pinned exactly too. Dependabot watches the GitHub Actions only; `bun.lock`
-and `flake.lock` are bumped by hand.
+and `flake.lock` are bumped by hand. `fast-check` and `graphql`, the reference parser the property
+tests compare the broker's GraphQL reader with, are pinned exactly too.
 
 ### The `cliDeps` hash
 

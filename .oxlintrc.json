@@ -41,6 +41,18 @@
       }
     },
     {
+      // A property test asserts through `fc.assert`, which runs the property
+      // and throws the counterexample it finds; a property that only has to
+      // finish asserts nothing else.
+      "files": ["src/*.property.test.ts"],
+      "rules": {
+        "vitest/expect-expect": [
+          "error",
+          { "assertFunctionNames": ["assert", "assert.*", "fc.assert"] }
+        ]
+      }
+    },
+    {
       // The broker is a standalone program that imports nothing, Effect
       // included, so Effect's idioms do not apply to it, or to its tests,
       // which drive it the same way.
