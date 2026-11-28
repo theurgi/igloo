@@ -1910,6 +1910,12 @@ describe('Broker.parseConnect', () => {
   const status = (tunnel: Broker.Tunnel): number | string =>
     tunnel._tag === 'Refuse' ? tunnel.status : 'open'
 
+  it('takes the port as written, not as a number that reads as 443', () => {
+    for (const port of ['+443', '0443', '443.0', '4.43e2', '0x1bb']) {
+      assert.strictEqual(status(target(`CONNECT a.aa:${port} HTTP/1.1`)), 403, port)
+    }
+  })
+
   it('reads an authority-form target', () => {
     assert.deepStrictEqual(target('CONNECT pypi.org:443 HTTP/1.1'), {
       _tag: 'Open',
@@ -2092,6 +2098,12 @@ describe('Broker.tunnels', () => {
 })
 
 describe('Broker.isReachableAddress', () => {
+  it('refuses an octet written with a leading zero, which some parsers read as octal', () => {
+    for (const address of ['169.00.00.00', '08.8.8.8', '8.8.8.08', '::ffff:08.8.8.8']) {
+      assert.isFalse(Broker.isReachableAddress(address), address)
+    }
+  })
+
   it('accepts an ordinary public address', () => {
     for (const address of ['151.101.64.223', '8.8.8.8', '2606:4700::6810:85e5']) {
       assert.isTrue(Broker.isReachableAddress(address), address)
@@ -6319,7 +6331,15 @@ describe('Broker.decideAddressed, for a profile grant', () => {
     })
 
     it('lets a deny rule match through an escape', () => {
-      for (const path of ['v1/items/7/ke%79s', 'v1/items/7/keys/a%2Fb', 'v1/items/7%2Fx/keys']) {
+      // The last, read as one segment, matches no deny rule, but a server may
+      // read the escaped / as a separator, which a last ** allowing it takes too.
+      for (const path of [
+        'v1/items/7/ke%79s',
+        'v1/items/7/keys/a%2Fb',
+        'v1/items/7%2Fx/keys',
+        'v1/items/7%2Fkeys',
+        'v1/items/7%5Ckeys%2F1',
+      ]) {
         const denied = addressed('GET', `https://api.example.com/${path}`)
         assert.strictEqual(outcome(denied), 403, path)
         assert.include(denied._tag === 'Deny' ? denied.reason : '', 'deny rule', path)
@@ -6371,6 +6391,12 @@ describe('Broker.decideAddressed, for a profile grant', () => {
           assert.strictEqual(outcome(refused), 403, path)
           assert.isTrue(escaped(refused), path)
         }
+      })
+
+      it('refuses a Codespace whose path escapes the / before it', () => {
+        const made = at('POST', 'repos/you/web/pulls/1%2Fcodespaces')
+        assert.strictEqual(outcome(made), 403)
+        assert.include(made._tag === 'Deny' ? made.reason : '', 'deny rule')
       })
 
       it('refuses an escaped climb out of the repository a rule matched', () => {

@@ -1090,15 +1090,23 @@ const matchPath = (
   return { repo: { asked: repo.join('/'), start } }
 }
 
-/** Whether `rule` matches a request by `method` at a path, escapes or not. */
-const ruleMatches = (
+/**
+ * Whether a deny rule matches a request by `method` at a path, escapes or
+ * not, and whether an escaped `/` or `\` is read as part of a segment or
+ * between two: an upstream may read it either way, and a last `**` that
+ * allows the request takes it either way too.
+ */
+const denies = (
   rule: PathRule,
   method: string,
   decoded: readonly string[],
   written: readonly string[],
-): boolean =>
-  (rule.method === '*' || rule.method.includes(method)) &&
-  matchPath(rule.path, decoded, written, 0) !== undefined
+): boolean => {
+  if (rule.method !== '*' && !rule.method.includes(method)) return false
+  if (matchPath(rule.path, decoded, written, 0) !== undefined) return true
+  const split = decoded.flatMap(segment => segment.split(SEPARATOR))
+  return matchPath(rule.path, split, split, 0) !== undefined
+}
 
 /** A rule as the log and a refusal name it: `GET,HEAD v2/**`, the root as `/`, a git rule as `git fetch`. */
 export const ruleText = (rule: Rule): string =>
@@ -1164,7 +1172,7 @@ const routeProfile = (
   if (grant === undefined || at === undefined) return undefined
 
   const path = `/${sentRest.join('/')}`
-  const denied = at.deny.find(rule => ruleMatches(rule, method, rest, sentRest))
+  const denied = at.deny.find(rule => denies(rule, method, rest, sentRest))
   if (denied !== undefined) {
     return deny(
       403,
@@ -2831,11 +2839,12 @@ export const parseConnect = (head: string): Tunnel => {
   const colon = target.lastIndexOf(':')
   if (colon <= 0) return refuseTunnel(400, 'a CONNECT target needs a port')
   const host = target.slice(0, colon).toLowerCase()
-  const port = Number(target.slice(colon + 1))
-
-  if (!Number.isInteger(port) || port !== TUNNEL_PORT) {
+  // Compared as written: a number read from it would take `+443`, `0443`,
+  // `443.0` and `0x1bb` for the port too.
+  if (target.slice(colon + 1) !== String(TUNNEL_PORT)) {
     return refuseTunnel(403, `only port ${String(TUNNEL_PORT)} is tunnelled`)
   }
+  const port = TUNNEL_PORT
   // One trailing dot is the same name; more than that is not a name.
   const name = host.endsWith('.') ? host.slice(0, -1) : host
   if (!isHostname(name)) {
@@ -3075,9 +3084,14 @@ export const isReachableAddress = (address: string): boolean => {
   return true
 }
 
-/** A dotted-quad IPv4 address's four octets, or `undefined` for anything else. */
+/**
+ * A dotted-quad IPv4 address's four octets, or `undefined` for anything else,
+ * an octet with a leading zero among it, which some parsers read as octal.
+ */
 const ipv4Octets = (address: string): readonly [number, number, number, number] | undefined => {
-  const quad = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(address)
+  const quad = /^(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})$/.exec(
+    address,
+  )
   if (quad === null) return undefined
   const octets = [Number(quad[1]), Number(quad[2]), Number(quad[3]), Number(quad[4])] as const
   return octets.some(octet => octet > 255) ? undefined : octets

@@ -294,9 +294,10 @@ Refused is an escape decoding could make mean another path, whichever parser rea
 (`decodedSegment`): an escaped `%`, a control character, bytes that are not UTF-8, and an escaped
 `/` or `\` around an empty segment, `.` or `..`. An escaped `/` or `\` otherwise makes one segment
 here and may make several upstream, so only a rule's last `**` takes it, and a repository's name
-takes no escape (`matchPath`, `gitReader`). A read refused for its escape is not sent on without a
-credential instead (`decideAddressed`). A GraphQL request at a profile's rule goes without its
-query, since a server may take an operation from it in place of the body that was read. A path
+takes no escape (`matchPath`, `gitReader`). A `deny` rule matches either reading of an escaped `/`
+or `\`, as part of a segment or between two (`denies`). A read refused for its escape is not sent on
+without a credential instead (`decideAddressed`). A GraphQL request at a profile's rule goes without
+its query, since a server may take an operation from it in place of the body that was read. A path
 holding an empty segment is refused, but for the one ending a host's root, and so is a profile
 request no chosen rule allows or a `deny` rule matches: for igloo's `github`, every write past what
 its sets list, a repository's settings, collaborators, webhooks, deploy keys, Actions secrets and

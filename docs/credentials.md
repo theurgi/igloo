@@ -273,7 +273,8 @@ igloo's profiles and the user layer's; one a project declares may grant its own 
 - **A percent-escape** in a path, as `heads%2Fmain` or `a%20b`, is decoded for matching and sent as
   the client wrote it, so a fixed segment matches its escaped spelling too. An escaped `/` or `\`
   leaves one segment, which some services read as several, so only a last `**` takes a segment
-  holding one; `*` and fixed segments do not, and a repository's name takes no escape at all. A path
+  holding one; `*` and fixed segments do not, and a repository's name takes no escape at all. A
+  `deny` rule matches an escaped `/` or `\` read either way, inside a segment or between two. A path
   is refused whatever the rules, with a reason naming the segment, if decoding could make it mean
   another path: an escaped `%` (`%25`), a control character, bytes that are not UTF-8, or an escaped
   `/` or `\` beside an empty segment, `.` or `..`. A read refused for its escape is refused, never
