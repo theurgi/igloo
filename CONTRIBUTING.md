@@ -140,7 +140,8 @@ It checks on a real host what the tests cannot reach:
   `igloo doctor` passes with its environment stripped.
 - **What Landlock keeps.** A process under `igloo-landlock` reaches none of the user's abstract
   sockets, and only the TCP ports it is allowed, and can make none of the sockets Landlock does not
-  govern.
+  govern. And nix, under an evaluation's own rules (`Evaluation.confinement`), can fetch an input
+  the store lacks: the step fails if nix cannot resolve the host it fetches from.
 - **Launches.** A scratch project is launched about a dozen times: in the fallback sandbox, with
   layers that try to read past what evaluation may, with a networked derivation, a published port, a
   disk, a store the guest adds to, delivered and brokered credentials, and under `restricted` and

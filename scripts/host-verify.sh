@@ -476,6 +476,48 @@ if [ -n "$landlock_bin" ]; then
 	else
 		verdict FAIL landlock-mptcp "without the helper, $mptcp_plain — read artifacts/landlock-mptcp.txt"
 	fi
+
+	# nix fetching an input the store lacks, as an evaluation would, under the
+	# evaluation's own rules: Evaluation.confinement's arguments, from the
+	# checkout, not a copy here. Only the lookup is judged. A host whose
+	# resolver files live outside the store finds no nameserver unless the rules
+	# let nix read them, and fails with "Could not resolve host"; a fetch that
+	# gets past the lookup shows they do, whatever happens to the download. The
+	# store is a scratch one inside the cache, the one place the rules let nix
+	# write, so nothing of the user's store is touched.
+	cat >"$scratch/evaluation-rules.ts" <<-'EOF'
+		// evaluation-rules <repo> <cache> — Evaluation.confinement's arguments
+		// for an evaluation that allows nothing beyond its own, one per line,
+		// with FETCHING's files the host has, as Evaluation.command passes them.
+		import { existsSync } from 'node:fs'
+		const [repo = '', cache = ''] = process.argv.slice(2)
+		const { FETCHING, confinement } = await import(`${repo}/src/Evaluation.ts`)
+		const fetching = (FETCHING as readonly string[]).filter(file => existsSync(file))
+		for (const argument of confinement({ flakes: [], paths: [] }, cache, fetching)) console.log(argument)
+	EOF
+	fetch_cache="$scratch/evaluation-cache"
+	mkdir -p "$fetch_cache"
+	mapfile -t fetch_rules < <(bun "$scratch/evaluation-rules.ts" "$repo" "$fetch_cache" 2>"$out/steps/evaluation-rules.txt")
+	fetch_url="https://github.com/theurgi/igloo/archive/refs/tags/v0.8.0.tar.gz"
+	started=$EPOCHREALTIME
+	if [ "${fetch_rules[-1]:-}" != "--" ]; then
+		verdict FAIL evaluation-fetches "Evaluation.confinement's arguments could not be read — read steps/evaluation-rules.txt"
+	elif env -u https_proxy -u HTTPS_PROXY -u http_proxy -u HTTP_PROXY -u all_proxy -u ALL_PROXY \
+		HOME="$fetch_cache" TMPDIR="$fetch_cache" NIX_CACHE_HOME="$fetch_cache" NIX_REMOTE="local?root=$fetch_cache/store" \
+		timeout 120 "$landlock_bin" "${fetch_rules[@]}" "$(readlink -f "$(command -v nix)")" \
+		--extra-experimental-features nix-command store prefetch-file "$fetch_url" >"$out/steps/evaluation-fetch.txt" 2>&1; then
+		timed evaluation-fetch "$started"
+		verdict PASS evaluation-fetches "nix under the evaluation's rules fetched an input the store lacked: its resolver files are readable to it"
+	else
+		timed evaluation-fetch "$started"
+		if grep -qE 'Could not resolve (host|hostname)' "$out/steps/evaluation-fetch.txt"; then
+			verdict FAIL evaluation-fetches "nix under the evaluation's rules could not resolve the host it fetches from; on a host where nothing else fails to, the rules leave out a resolver file — read steps/evaluation-fetch.txt"
+		elif grep -qE "Could not connect|Couldn't connect|SSL|HTTP error|Timeout was reached|Failure when receiving" "$out/steps/evaluation-fetch.txt"; then
+			verdict PASS evaluation-fetches "nix under the evaluation's rules got past the lookup, though the download failed after it — steps/evaluation-fetch.txt has why"
+		else
+			verdict FAIL evaluation-fetches "nix under the evaluation's rules failed before it could show the lookup worked — read steps/evaluation-fetch.txt"
+		fi
+	fi
 fi
 
 # ---------------------------------------------------------- the packaged CLI --
