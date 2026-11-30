@@ -560,6 +560,7 @@ const specIn = (dir: string, label: string, cid = 42): VmSpec => ({
   broker: false,
   brokered: [],
   brokerMem: undefined,
+  upstreamProxy: undefined,
   disk: undefined,
   brokerTls: undefined,
   tunnel: [],
@@ -932,6 +933,42 @@ describe('Vm.brokerArgv', () => {
   it('passes any name as the string the broker reads, not as a list', () => {
     const anywhere = Vm.brokerArgv(bins, { ...spec, tunnel: 'any' })
     assert.strictEqual(anywhere[anywhere.indexOf('--tunnel') + 1], '"any"')
+  })
+
+  it("lets it connect to an upstream proxy's port in place of 443, and keeps 443 for one on 443", () => {
+    const landlocked = (upstreamProxy: VmSpec['upstreamProxy']) => {
+      const argv = Vm.brokerArgv(bins, {
+        ...spec,
+        grants: [...spec.grants, { name: 'llama-swap', port: 8080, profile: 'model-server' }],
+        upstreamProxy,
+      })
+      return argv
+        .slice(0, argv.indexOf('--'))
+        .filter((_, at, all) => all[at - 1] === '--connect-tcp')
+    }
+    assert.deepStrictEqual(landlocked({ host: 'proxy.example', port: 1080, scheme: 'socks5h' }), [
+      '1080',
+      '53',
+      '8080',
+    ])
+    assert.deepStrictEqual(landlocked({ host: 'proxy.example', port: 443, scheme: 'https' }), [
+      '443',
+      '53',
+      '8080',
+    ])
+  })
+
+  it('names the proxy and the bridge, and no password, only when there is a proxy', () => {
+    const upstreamProxy = { host: 'proxy.example', port: 3128, scheme: 'http', user: 'me' } as const
+    const argv = brokerOf(Vm.brokerArgv(bins, { ...spec, upstreamProxy }))
+    assert.deepStrictEqual(
+      JSON.parse(argv[argv.indexOf('--upstream-proxy') + 1] ?? ''),
+      upstreamProxy,
+    )
+    assert.strictEqual(argv[argv.indexOf('--bridge') + 1], `${spec.runtimeDir}-broker/bridge.sock`)
+    const direct = Vm.brokerArgv(bins, spec)
+    assert.isFalse(direct.includes('--upstream-proxy'))
+    assert.isFalse(direct.includes('--bridge'))
   })
 })
 

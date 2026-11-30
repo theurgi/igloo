@@ -162,6 +162,82 @@ case. There is no suffix matching, so `pypi.org` allows neither `www.pypi.org` n
 `files.pythonhosted.org`. A registry's downloads often come from a different host than its index,
 and both have to be listed.
 
+## An upstream proxy
+
+On a network where every connection out has to go through a proxy, name it in `upstreamProxy`. The
+broker then makes its connections through it: the requests it sends with a brokered credential, the
+reads it sends on without one, and every tunnel. A model server on this machine is still reached
+directly.
+
+```nix
+{
+  programs.igloo.policy.upstreamProxy = "http://proxy.example:3128";
+}
+```
+
+Set in the user layer, it is the default for every project. A project's `igloo-policy.nix` replaces
+it with a proxy of its own, or with `upstreamProxy = null;` to connect directly. The broker takes no
+proxy from your environment: `HTTPS_PROXY` in your session does not reach it, and this setting is
+the only one it uses.
+
+| Scheme       | What the broker speaks to the proxy | Who looks up a destination's name   |
+| ------------ | ----------------------------------- | ----------------------------------- |
+| `http://`    | HTTP `CONNECT`                      | the proxy                           |
+| `https://`   | HTTP `CONNECT`, over TLS to it      | the proxy                           |
+| `socks5://`  | SOCKS5                              | the broker, which sends the address |
+| `socks5h://` | SOCKS5                              | the proxy                           |
+
+The URL is a scheme, a host and a port, which is required, and nothing else. An IPv6 address goes in
+brackets: `http://[2001:db8::1]:3128`. An `https://` proxy's certificate is checked against Bun's
+own list of authorities, so one from a company's own authority is not accepted, and a proxy that
+decrypts what it carries is not supported.
+
+A proxy that asks for a user name and password takes them in an attribute set. The password is read
+from a file or a command, as a credential's [`source`](credentials.md) is, and never written in the
+URL, which is refused if it carries one: the user layer is in the Nix store, and the URL is on the
+broker's command line, both of which every user on the machine can read.
+
+```nix
+{
+  programs.igloo.policy.upstreamProxy = {
+    url = "socks5h://proxy.example:1080";
+    user = "you";
+    password = {
+      command = [ "pass" "show" "proxy" ];
+    };
+  };
+}
+```
+
+An HTTP proxy is sent them as `Proxy-Authorization: Basic`, and a SOCKS5 proxy by its user name and
+password method. Each is 1 to 255 bytes, and a user name cannot hold a `:`.
+
+With a proxy set, the broker may connect to the proxy's port in place of 443, so a connection that
+tried to go around the proxy is refused by the host's kernel. A proxy on port 443 leaves 443 open,
+and then only the broker keeps to the route. The broker still looks up names itself over port 53:
+the proxy's own, and a destination's under `socks5://`.
+
+A proxy changed while the VM runs is reported at the next `igloo up`, as the broker's upstream
+proxy, and `igloo restart` applies it.
+
+### What a proxy that looks up names changes
+
+Under `socks5://`, the tunnel looks up each name on the host and checks every address, as it does
+with no proxy, and sends the proxy an address that passed. Under `http://`, `https://` and
+`socks5h://`, the proxy looks up the name on its own network, and the tunnel never sees an address,
+so the [check that only public addresses are reached](#the-tunnel) is not made:
+
+- **Under `restricted`**, the guest still reaches only the names listed, but a listed name reaches
+  whatever address it has at the proxy.
+- **Under `internet`**, the guest reaches any name the proxy can. Behind a company's proxy, that
+  includes the company's internal sites.
+- **`localhost`**, and every name ending in `.localhost`, is refused, since it names the proxy's own
+  machine. Another name that leads there is not caught: with the proxy on this machine, under
+  `internet`, the guest can reach this machine's own services on port 443.
+
+Use `socks5://` where the host can look up the names itself and the check matters. The broker's own
+requests go only to the hosts of its grants, so they lose nothing either way.
+
 ## Published ports
 
 `ports` in a project's `igloo-policy.nix` publishes guest ports on the host:
@@ -194,10 +270,11 @@ written by the same person the ports are published to.
 ## Known limits
 
 - The tunnel carries HTTPS on port 443 and nothing else.
-- The broker connects to every upstream and tunnel destination directly. It is given no proxy
-  setting, and may connect to no port but 443, 53 and a model server's, so on a host that reaches
-  the internet only through a proxy, brokered credentials and the tunnel do not work. A model server
-  on this machine still does.
+- [An upstream proxy](#an-upstream-proxy) is one proxy for every connection. There is no proxy
+  auto-configuration (PAC), no proxy per destination, and no proxy that decrypts what it carries.
+- `upstreamProxy` is the broker's alone. Nix's evaluation of a VM, which `igloo up` runs on the
+  host, may connect only to ports 443 and 53, so on a host that reaches the internet only through a
+  proxy on another port, it cannot fetch an input the store does not have yet.
 - Destinations match exactly, with no wildcards.
 - `internet` reaches the whole public internet. Anything the guest can read, it can send there.
 - `restricted` stops at the provider. A brokered model call can ask the provider to fetch a URL,

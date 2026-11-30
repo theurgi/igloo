@@ -210,7 +210,8 @@ const specFor = Effect.fnUntraced(function* (input: { readonly cid: Option.Optio
   // this project does not use reports nothing. What the flake does not cover is
   // what is host-side only: the grants the broker is started with, where the
   // tunnel may go — which is all a network mode decides — the broker's memory
-  // bound and the published ports, which `plan.hostSide` renders.
+  // bound and the published ports, which `plan.hostSide` renders, and the
+  // upstream proxy, which `plan.upstreamProxy` does.
   //
   // igloo's own files and the content layers are keyed by name, and the
   // generated flake is hashed without their paths in it, because anything in
@@ -237,6 +238,11 @@ const specFor = Effect.fnUntraced(function* (input: { readonly cid: Option.Optio
       : {}),
     'the broker grants and memory, disk size, tunnel destinations and published ports':
       LaunchInputs.digest(plan.hostSide),
+    // Its own entry, and only with a proxy, so that a VM with none records
+    // what it did before there was the setting.
+    ...(plan.upstreamProxy === undefined
+      ? {}
+      : { "the broker's upstream proxy": LaunchInputs.digest(plan.upstreamProxy) }),
   }
 
   return {
@@ -246,6 +252,7 @@ const specFor = Effect.fnUntraced(function* (input: { readonly cid: Option.Optio
     brokerTls: tls === undefined ? undefined : { certificate: tls.certificate, key: tls.key },
     grants: plan.grants,
     tunnel: config.policy.tunnel,
+    upstreamProxy: plan.broker ? config.policy.upstreamProxy?.proxy : undefined,
     cid: project.cid,
     credentials: plan.credentials,
     disk:

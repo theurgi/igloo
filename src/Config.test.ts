@@ -138,6 +138,7 @@ describe('Config.compose', () => {
       ports: [],
       secrets: [],
       tunnel: 'any',
+      upstreamProxy: undefined,
       vcpu: 4,
     })
   })
@@ -154,6 +155,7 @@ describe('Config.compose', () => {
         ports: [],
         secrets: [],
         tunnel: 'any',
+        upstreamProxy: undefined,
         vcpu: 8,
       },
     )
@@ -386,6 +388,7 @@ describe('Config.resolve', () => {
           ports: [],
           secrets: [],
           tunnel: [],
+          upstreamProxy: undefined,
           vcpu: 4,
         })
         // User first, so a project's module overrides it by module semantics.
@@ -1485,15 +1488,16 @@ describe('Config.compose: modelServers', () => {
     assert.include(message, '`secrets.model-server.llama-swap` takes the name')
   })
 
-  it('refuses a secret holding a name the broker’s TLS identity is held under', () => {
-    for (const [name, half] of [
-      ['broker.tls-certificate', 'certificate'],
-      ['broker.tls-key', 'key'],
+  it('refuses a secret holding a name the broker’s TLS identity or proxy password is held under', () => {
+    for (const [name, held] of [
+      ['broker.tls-certificate', 'its TLS certificate'],
+      ['broker.tls-key', 'its TLS key'],
+      ['upstream-proxy.password', "`upstreamProxy`'s password"],
     ] as const) {
       const message = refused({
         project: { secrets: { [name]: { mode: 'deliver', source: { file: '/run/secrets/x' } } } },
       })
-      assert.include(message, `\`secrets.${name}\` takes a name the broker holds its TLS ${half}`)
+      assert.include(message, `\`secrets.${name}\` takes the name the broker holds ${held} under`)
     }
   })
 
@@ -2134,5 +2138,126 @@ describe('Config.compose, on a profile under a restricted ceiling', () => {
       user: { ...ceiling([]), profiles: { runpod: exampleProfile() } },
     })
     assert.include(replaced, 'grants the runpod profile that')
+  })
+})
+
+describe('Config.compose: upstreamProxy', () => {
+  const password = { command: ['pass', 'show', 'proxy'] }
+
+  it('connects directly by default', () => {
+    assert.isUndefined(composed({ project: {}, user: {} }).upstreamProxy)
+  })
+
+  it('reads a URL from either layer, a project’s replacing the user layer’s', () => {
+    const http = { host: 'proxy.example', port: 3128, scheme: 'http' } as const
+    assert.deepStrictEqual(
+      composed({ project: {}, user: { upstreamProxy: 'http://proxy.example:3128' } }).upstreamProxy,
+      { password: undefined, proxy: http },
+    )
+    assert.deepStrictEqual(
+      composed({
+        project: { upstreamProxy: 'socks5h://10.1.2.3:1080' },
+        user: { upstreamProxy: 'http://proxy.example:3128' },
+      }).upstreamProxy,
+      { password: undefined, proxy: { host: '10.1.2.3', port: 1080, scheme: 'socks5h' } },
+    )
+  })
+
+  it('reads null in a project as direct, whatever the user layer’s is', () => {
+    assert.isUndefined(
+      composed({
+        project: { upstreamProxy: null },
+        user: { upstreamProxy: 'http://proxy.example:3128' },
+      }).upstreamProxy,
+    )
+  })
+
+  it('takes a user and where the password is read from, in the layer that set them', () => {
+    const at = (layer: 'project' | 'user') =>
+      composed({
+        project:
+          layer === 'project'
+            ? { upstreamProxy: { password, url: 'socks5://proxy.example:1080', user: 'me' } }
+            : {},
+        user:
+          layer === 'user'
+            ? { upstreamProxy: { password, url: 'socks5://proxy.example:1080', user: 'me' } }
+            : {},
+      }).upstreamProxy
+    for (const layer of ['project', 'user'] as const) {
+      assert.deepStrictEqual(at(layer), {
+        password: { layer, source: { _tag: 'Command', argv: ['pass', 'show', 'proxy'] } },
+        proxy: { host: 'proxy.example', port: 1080, scheme: 'socks5', user: 'me' },
+      })
+    }
+  })
+
+  it('refuses another scheme, credentials in the URL, a path and a missing port, naming the file', () => {
+    for (const [url, says] of [
+      ['socks4://proxy.example:1080', 'a socks4:// proxy, which igloo does not speak'],
+      ['http://me:secret@proxy.example:3128', 'carries credentials in its URL'],
+      ['http://proxy.example:3128/x', 'a path, a query or a fragment'],
+      ['http://proxy.example', 'names no port'],
+      ['proxy.example:3128', "not a proxy's URL"],
+    ] as const) {
+      const message = refused({ project: { upstreamProxy: url } })
+      assert.include(message, `${projectPolicyPath}: \`upstreamProxy\` `, url)
+      assert.include(message, says, url)
+    }
+    // Reported where it is written, even when a project replaces it.
+    assert.include(
+      refused({
+        project: { upstreamProxy: null },
+        user: { upstreamProxy: 'ftp://proxy.example:21' },
+      }),
+      `${userPolicyName}: \`upstreamProxy\` is a ftp:// proxy`,
+    )
+  })
+
+  it('refuses a value of another shape, an unknown key, and a user without a password or the reverse', () => {
+    for (const value of [3128, ['http://proxy.example:3128'], { user: 'me' }, true]) {
+      assert.include(
+        refused({ project: { upstreamProxy: value } }),
+        "`upstreamProxy` must be a proxy's URL",
+        JSON.stringify(value),
+      )
+    }
+    assert.notInclude(refused({ user: { upstreamProxy: 3128 } }), 'null')
+    assert.include(
+      refused({ project: { upstreamProxy: { pass: 'x', url: 'http://proxy.example:3128' } } }),
+      '`upstreamProxy.pass` is not a setting',
+    )
+    assert.include(
+      refused({ project: { upstreamProxy: { url: 'http://proxy.example:3128', user: 'me' } } }),
+      'sets `user` without `password`',
+    )
+    assert.include(
+      refused({ project: { upstreamProxy: { password, url: 'http://proxy.example:3128' } } }),
+      'sets `password` without `user`',
+    )
+  })
+
+  it('refuses a user name no proxy can be sent, and a password that is not a source', () => {
+    for (const [user, says] of [
+      ['a:b', 'cannot hold a `:`'],
+      ['', 'must be 1 to 255 bytes'],
+      ['x'.repeat(256), 'must be 1 to 255 bytes'],
+      [7, 'must be a string'],
+    ] as const) {
+      assert.include(
+        refused({
+          project: { upstreamProxy: { password, url: 'http://proxy.example:3128', user } },
+        }),
+        says,
+      )
+    }
+    assert.include(
+      refused({
+        project: {
+          upstreamProxy: { password: 'hunter2', url: 'http://proxy.example:3128', user: 'me' },
+        },
+      }),
+      '`upstreamProxy.password` must be',
+    )
   })
 })

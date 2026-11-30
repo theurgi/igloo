@@ -1,5 +1,5 @@
 import type { Binaries } from './Binaries.ts'
-import type { ProfileGrant, Repository, TunnelScope } from './broker.ts'
+import type { ProfileGrant, Repository, TunnelScope, UpstreamProxy } from './broker.ts'
 import type { Publication } from './Vm.ts'
 
 import { Array as Arr, Effect, FileSystem, Predicate, Result, Schema } from 'effect'
@@ -12,8 +12,11 @@ import {
   isRepo,
   isTcpPort,
   normaliseRepo,
+  proxyUserProblem,
+  readProxyUrl,
   tlsCertificateCredential,
   tlsKeyCredential,
+  upstreamProxyPasswordCredential,
 } from './broker.ts'
 import * as Evaluation from './Evaluation.ts'
 import { nixString } from './Flake.ts'
@@ -214,7 +217,24 @@ export interface Policy {
    * `none`, nothing.
    */
   readonly tunnel: TunnelScope
+  /**
+   * The proxy the broker's connections go through, or `undefined` for none:
+   * the project's, or the user layer's default.
+   */
+  readonly upstreamProxy: UpstreamProxySetting | undefined
   readonly vcpu: number
+}
+
+/**
+ * An upstream proxy, and where its password is read from, for one that names a
+ * user. `layer` is the layer that set it, which decides the directory a command
+ * source runs in.
+ */
+export interface UpstreamProxySetting {
+  readonly password:
+    | { readonly layer: 'project' | 'user'; readonly source: Secrets.Source }
+    | undefined
+  readonly proxy: UpstreamProxy
 }
 
 /**
@@ -235,6 +255,7 @@ const coreDefaults = {
   ports: [],
   secrets: [],
   tunnel: [],
+  upstreamProxy: undefined,
   vcpu: 4,
 } as const satisfies Policy
 
@@ -247,7 +268,10 @@ const coreDefaults = {
  * `network` is a user default, an optional user ceiling, and a project request
  * checked against it; `tunnel` is a project's request, bounded by the user's
  * `tunnelCeiling`. The ceilings are the user layer's alone, since a project
- * raising its own ceiling would bound nothing.
+ * raising its own ceiling would bound nothing. `upstreamProxy` is a user
+ * default that a project replaces, as a size is: it changes the route the
+ * broker's connections take, which the project's file, outside the workspace,
+ * may choose as the machine's owner does.
  */
 const settings = new Map<string, 'both' | 'project' | 'user'>([
   ['brokerMem', 'both'],
@@ -261,6 +285,7 @@ const settings = new Map<string, 'both' | 'project' | 'user'>([
   ['secrets', 'both'],
   ['tunnel', 'project'],
   ['tunnelCeiling', 'user'],
+  ['upstreamProxy', 'both'],
   ['vcpu', 'both'],
 ])
 
@@ -1069,12 +1094,21 @@ const composeSecrets = (
       }
     }
 
-    // The broker holds its TLS certificate and key beside the credentials,
-    // under names of their own that a secret could also take.
+    // The broker holds its TLS certificate and key, and its proxy's password,
+    // beside the credentials, under names of their own that a secret could
+    // also take.
     for (const secret of secrets) {
-      if (secret.name !== tlsCertificateCredential && secret.name !== tlsKeyCredential) continue
+      const held =
+        secret.name === tlsKeyCredential
+          ? 'its TLS key'
+          : secret.name === tlsCertificateCredential
+            ? 'its TLS certificate'
+            : secret.name === upstreamProxyPasswordCredential
+              ? "`upstreamProxy`'s password"
+              : undefined
+      if (held === undefined) continue
       return yield* bad(
-        `${fileOf(secret)}: \`secrets.${secret.name}\` takes a name the broker holds its TLS ${secret.name === tlsKeyCredential ? 'key' : 'certificate'} under, and a name holds one value. Rename the secret.`,
+        `${fileOf(secret)}: \`secrets.${secret.name}\` takes the name the broker holds ${held} under, and a name holds one value. Rename the secret.`,
       )
     }
     return secrets
@@ -1242,6 +1276,58 @@ const checkKeys = (
 }
 
 /**
+ * One layer's `upstreamProxy`: `undefined` where it sets none, `null` for
+ * `null`, which in a project means direct whatever the user layer's is, or
+ * the proxy. A URL as a string, or an attribute set with the URL and, for a
+ * proxy that authenticates, the user name and where the password is read from:
+ * never the password itself, nor any credential in the URL, since the user
+ * layer is in the store and the URL on the broker's command line, both of
+ * which every user on the machine can read.
+ */
+const readUpstreamProxy = (
+  layer: PolicyLayer | undefined,
+  which: 'project' | 'user',
+): Result.Result<UpstreamProxySetting | null | undefined, ConfigError> =>
+  Result.gen(function* () {
+    if (layer === undefined || !('upstreamProxy' in layer.values)) return undefined
+    const raw = layer.values['upstreamProxy']
+    if (raw === null) return null
+    const where = layer.path
+    const shape = `\`upstreamProxy\` must be a proxy's URL, such as "http://proxy.example:3128", or, for one that authenticates, \`{ url = "…"; user = "…"; password = { command = [ "…" ]; }; }\`${which === 'project' ? ', or `null` to connect directly' : ''}, not ${JSON.stringify(raw)}.`
+    const entry = typeof raw === 'string' ? { url: raw } : asRecord(raw)
+    if (entry === undefined || Array.isArray(raw)) return yield* bad(`${where}: ${shape}`)
+    for (const key of Object.keys(entry)) {
+      if (key === 'url' || key === 'user' || key === 'password') continue
+      return yield* bad(
+        `${where}: \`upstreamProxy.${key}\` is not a setting. An upstream proxy takes \`url\` and, for one that authenticates, \`user\` and \`password\`.`,
+      )
+    }
+    if (typeof entry['url'] !== 'string') return yield* bad(`${where}: ${shape}`)
+    const read = readProxyUrl(entry['url'])
+    if ('message' in read) {
+      return yield* bad(`${where}: \`upstreamProxy\` ${read.message}.`)
+    }
+    if ('user' in entry !== 'password' in entry) {
+      return yield* bad(
+        `${where}: \`upstreamProxy\` sets \`${'user' in entry ? 'user' : 'password'}\` without \`${'user' in entry ? 'password' : 'user'}\`. A proxy that authenticates takes both: the user name, and where its password is read from.`,
+      )
+    }
+    if (!('user' in entry)) return { password: undefined, proxy: read }
+    const user = entry['user']
+    if (typeof user !== 'string') {
+      return yield* bad(
+        `${where}: \`upstreamProxy.user\` must be a string, not ${JSON.stringify(user)}.`,
+      )
+    }
+    const problem = proxyUserProblem(user)
+    if (problem !== undefined) {
+      return yield* bad(`${where}: \`upstreamProxy.user\` ${problem}.`)
+    }
+    const source = yield* readSource(where, 'upstreamProxy.password', entry['password'])
+    return { password: { layer: which, source }, proxy: { ...read, user } }
+  })
+
+/**
  * Compose the layers into the policy a VM is launched with, or say why they
  * cannot be composed.
  *
@@ -1278,6 +1364,13 @@ export const compose = (layers: Layers): Result.Result<Composed, ConfigError> =>
     const mem = (yield* sized('mem')) ?? coreDefaults.mem
     const brokerMem = (yield* sized('brokerMem')) ?? coreDefaults.brokerMem
     const disk = (yield* sized('disk')) ?? coreDefaults.disk
+
+    // A project's proxy replaces the user layer's, and its `null` is direct.
+    // Both are read whichever decides, as a size is.
+    const userProxy = yield* readUpstreamProxy(user, 'user')
+    const projectProxy = yield* readUpstreamProxy(project, 'project')
+    const upstreamProxy =
+      (projectProxy === undefined ? userProxy : projectProxy) ?? coreDefaults.upstreamProxy
 
     const ceiling =
       'networkCeiling' in userValues
@@ -1483,6 +1576,7 @@ export const compose = (layers: Layers): Result.Result<Composed, ConfigError> =>
         ports,
         secrets,
         tunnel: network === 'internet' ? 'any' : network === 'restricted' ? asked : [],
+        upstreamProxy,
         vcpu,
       },
       profiles: new Map([...forProject].map(([name, { profile }]) => [name, profile])),

@@ -41,6 +41,13 @@ export interface Plan {
    */
   readonly hostSide: string
   readonly runner: Flake.RunnerSpec
+  /**
+   * The upstream proxy and the user it authenticates as, as the text the drift
+   * report hashes, or `undefined` for a VM whose broker has none, or that has
+   * no broker. Apart from `hostSide`, so that a VM with none records what it
+   * did before there was the setting.
+   */
+  readonly upstreamProxy: string | undefined
 }
 
 /**
@@ -106,8 +113,18 @@ export const fromConfig = (
     }))
   const toBroker = config.policy.secrets.filter(secret => secret.mode === 'broker')
   const servers = config.policy.modelServers
+  const grants = grantsOf(config.policy)
+  const tunnel = config.policy.tunnel
+  // A broker exists for a project that holds a grant, a credential's or a
+  // model server's, or that has somewhere to tunnel to, and for no other. The
+  // tether is started with it, because it is the only route to it — so a VM
+  // with neither gets neither. No guest has a network card, so that is also
+  // the whole of its egress.
+  const broker = grants.length > 0 || Broker.tunnels(tunnel)
+  // The proxy's password is the broker's, so a VM with no broker fetches none.
+  const proxyPassword = broker ? config.policy.upstreamProxy?.password : undefined
   // A model server's key is fetched and held as a brokered credential is,
-  // under a name of its own.
+  // under a name of its own, and so is the upstream proxy's password.
   const brokered = [
     ...toBroker.map(secret => ({ name: secret.name, secret })),
     ...servers.flatMap(server =>
@@ -120,13 +137,15 @@ export const fromConfig = (
             },
           ],
     ),
+    ...(proxyPassword === undefined
+      ? []
+      : [{ name: Broker.upstreamProxyPasswordCredential, secret: proxyPassword }]),
   ].map(({ name, secret }) => ({
     cwd: cwdFor(secret),
     hostPath: path.join(facts.runtimeDir, 'broker-credentials', name),
     name,
     source: secret.source,
   }))
-  const grants = grantsOf(config.policy)
   // The hosts the guest's git reaches the broker at: each at which a grant
   // has git's reader. A host is one grant's, so each is named once.
   const gitHosts = grants
@@ -147,13 +166,6 @@ export const fromConfig = (
     ),
   )
   const answered = Broker.tlsNames(grants).length > 0
-  const tunnel = config.policy.tunnel
-  // A broker exists for a project that holds a grant, a credential's or a
-  // model server's, or that has somewhere to tunnel to, and for no other. The
-  // tether is started with it, because it is the only route to it — so a VM
-  // with neither gets neither. No guest has a network card, so that is also
-  // the whole of its egress.
-  const broker = grants.length > 0 || Broker.tunnels(tunnel)
   const brokerEnv = {
     ...placeholders,
     // Both spellings, because half the ecosystem reads one and half the other,
@@ -232,7 +244,13 @@ export const fromConfig = (
       .join(',')}`,
   ].join('\n')
 
-  return { broker, brokered, credentials, grants, hostSide, runner }
+  const proxy = broker ? config.policy.upstreamProxy?.proxy : undefined
+  const upstreamProxy =
+    proxy === undefined
+      ? undefined
+      : `${Broker.proxyUrl(proxy)}${proxy.user === undefined ? '' : ` user=${proxy.user}`}`
+
+  return { broker, brokered, credentials, grants, hostSide, runner, upstreamProxy }
 }
 
 /**

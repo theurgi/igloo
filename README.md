@@ -42,11 +42,12 @@ cannot leave behind a program that runs as you for another user of the host.
 The broker holds the project's credentials and serves the guest's requests. Of the host's files it
 sees the Nix store, its own sockets and credentials, and the files the host resolves names from:
 none of yours, and none of the sockets the system serves under `/run`. Nor does your session's
-environment reach it, so a proxy set there does not carry its requests. Its network is the host's,
-under Landlock: it connects over TCP only to port 443, port 53 and any granted model server's port,
-and to no abstract socket. It cannot open the other kinds of socket that would slip past those
-rules, such as MPTCP's, but it could still use UDP, which Landlock does not cover, or listen on a
-port the kernel picks, which Landlock does not see.
+environment reach it, so a proxy set there does not carry its requests; one the policy names does
+([an upstream proxy](docs/network.md#an-upstream-proxy)). Its network is the host's, under Landlock:
+it connects over TCP only to port 443, or the policy's proxy's port in its place, port 53 and any
+granted model server's port, and to no abstract socket. It cannot open the other kinds of socket
+that would slip past those rules, such as MPTCP's, but it could still use UDP, which Landlock does
+not cover, or listen on a port the kernel picks, which Landlock does not see.
 
 The `ssh` sessions that carry the broker's tether and the published ports talk to the guest's sshd,
 which the guest controls, so they are confined too: each sees the Nix store, the user database and

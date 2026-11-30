@@ -1,5 +1,5 @@
 import type { Binaries } from './Binaries.ts'
-import type { Grant, TunnelScope } from './broker.ts'
+import type { Grant, TunnelScope, UpstreamProxy } from './broker.ts'
 
 import { ByteSize, Clock, Duration, Effect, FileSystem, Result, Schema, Stream } from 'effect'
 import { ChildProcess, ChildProcessSpawner } from 'effect/unstable/process'
@@ -137,6 +137,11 @@ export interface VmSpec extends VmTarget {
    * list and no such name means none of the three.
    */
   readonly tunnel: TunnelScope
+  /**
+   * The proxy the broker's connections go through, or `undefined` to connect
+   * directly. Its password, for one that names a user, is among `brokered`.
+   */
+  readonly upstreamProxy: UpstreamProxy | undefined
   /**
    * Credentials to place in the guest's runtime storage. Declarations, not
    * values: the values are fetched on the launch path and only there, so a
@@ -748,6 +753,12 @@ const proxySocket = (target: VmTarget): string => `${brokerDir(target)}/proxy.so
 const tlsSocket = (target: VmTarget): string => `${brokerDir(target)}/tls.sock`
 
 /**
+ * The bridge's socket, which carries the broker's own requests to its upstream
+ * proxy. Nothing forwards to it: only the broker's own `fetch` connects.
+ */
+const bridgeSocket = (target: VmTarget): string => `${brokerDir(target)}/bridge.sock`
+
+/**
  * Where a brokered credential's value is written for systemd to read.
  *
  * Under the VM's runtime directory, which is exactly what the broker cannot
@@ -1017,7 +1028,7 @@ const awaitReady = Effect.fnUntraced(function* (bins: Binaries, spec: VmSpec, bo
  */
 export const brokerArgv = (bins: Binaries, spec: VmSpec): [string, ...string[]] => [
   bins.landlock,
-  ...connectPorts(spec.grants).flatMap(port => ['--connect-tcp', String(port)]),
+  ...connectPorts(spec.grants, spec.upstreamProxy).flatMap(port => ['--connect-tcp', String(port)]),
   '--',
   bins.broker,
   brokerSocket(spec),
@@ -1034,6 +1045,11 @@ export const brokerArgv = (bins: Binaries, spec: VmSpec): [string, ...string[]] 
   // Decided by the grants rather than by whether a certificate was passed, so
   // that a VM given none fails to start a broker, naming what is missing.
   ...(tlsNames(spec.grants).length > 0 ? ['--tls', tlsSocket(spec)] : []),
+  // The proxy, which holds no credential: its password arrives by
+  // `LoadCredential=`, as a brokered credential's value does.
+  ...(spec.upstreamProxy === undefined
+    ? []
+    : ['--upstream-proxy', JSON.stringify(spec.upstreamProxy), '--bridge', bridgeSocket(spec)]),
 ]
 
 /**
@@ -1052,14 +1068,15 @@ const ensureBroker = Effect.fnUntraced(function* (
   if (!spec.broker) return false
   const fs = yield* FileSystem.FileSystem
 
-  // Every socket, because the tether forwards to two of them and the tunnel
-  // hands the third its connections, and one reached before it exists refuses
-  // every connection. The broker binds them in an order of its own, but waiting
+  // Every socket, because the tether forwards to two of them, the tunnel
+  // hands the third its connections and the broker's own requests reach the
+  // bridge, and one reached before it exists refuses every connection. The broker binds them in an order of its own, but waiting
   // on them all is what makes that ordering not matter.
   const wanted = [
     brokerSocket(spec),
     ...(runsTunnel(spec.grants, spec.tunnel) ? [proxySocket(spec)] : []),
     ...(tlsNames(spec.grants).length > 0 ? [tlsSocket(spec)] : []),
+    ...(spec.upstreamProxy === undefined ? [] : [bridgeSocket(spec)]),
   ]
 
   // `activating` is a broker its unit is already starting again.
