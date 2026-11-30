@@ -29,8 +29,9 @@ checked there, and a claim here that the code does not bear out is a bug in one 
   profile grants reach, it answers TLS on a third socket, which the tunnel hands those connections
   to. What a profile grant allows is data it is sent, never code it runs: its code is for protocols,
   git's smart HTTP, GraphQL and MCP, for what a repository is, and for holding a model server to the
-  models its grant lists. It is packaged from that one file and Bun, and imports nothing: not
-  Effect, and nothing else in `src/`.
+  models its grant lists. With an upstream proxy in the policy, every connection it makes but a
+  model server's goes through that proxy. It is packaged from that one file and Bun, and imports
+  nothing: not Effect, and nothing else in `src/`.
 - **`igloo-landlock`** (`src/landlock.c`). Runs a command under a Landlock ruleset: TCP connections
   only to the ports named, TCP binds only on the ports named, no abstract Unix socket, and, given
   paths, reads and writes only beneath them; and under a seccomp filter that refuses the sockets
@@ -132,7 +133,8 @@ old values until it stops.
 ## The modules
 
 Every module but `index.ts` has its tests beside it, in `src/<Module>.test.ts`; the broker also has
-property tests, in `src/broker.property.test.ts`.
+property tests, in `src/broker.property.test.ts`, and its upstream proxy's, against proxies the
+tests run, in `src/broker.proxy.test.ts`.
 
 | Module                         | What it does                                                                                     |
 | ------------------------------ | ------------------------------------------------------------------------------------------------ |
@@ -408,13 +410,23 @@ under `restricted` workspace data can leave through one to any address. So is wh
 runs: a pod the guest creates reaches whatever its own network does, with whatever the guest put in
 it.
 
+The broker takes no proxy from its environment, which is empty (`Systemd.start`). With
+`upstreamProxy` in the policy, that proxy, read from its command line (`parseUpstreamProxy`),
+carries every request it sends but a model server's, and nothing else does. A request to a profile's
+host is sent by `fetch` over the bridge, a Unix socket in the broker's own directory that nothing
+forwards to (`throughBridge`). `fetch` speaks TLS over it to the host the URL names, and checks the
+certificate against that name; the bridge reads the name from the ClientHello, refuses one that is
+not a host of the grants (`tlsNames`), and dials it on 443 through the proxy (`serveBridge`,
+`dial`). A model server's request is `http://` on loopback, and goes directly. `fetch` sends no
+`CONNECT` of its own down the bridge with `HTTPS_PROXY` in its environment, which a test holds.
+
 **Held by:** `broker.ts`: `parseGrants`, `decide`, `decideAddressed`, `routeProfile`, `gitReader`,
 `grantedRepo`, `routeModelServer`, `graphqlQuery`, `graphqlRefusal`, `mcpMessage`, `saying`,
 `mcpHeaderValue`, `modelCall`, `modelCallHeaders`, `scanCall`, `listedModels`, `upstreamHeaders`,
-`uploadLength`, `heldTo`, `relay`, `responseHeaders`, `pagesOf`, `handle`; `Profiles.grantOf`;
-`Config.compose`; `Systemd.start`.
+`uploadLength`, `heldTo`, `relay`, `responseHeaders`, `pagesOf`, `handle`, `parseUpstreamProxy`,
+`throughBridge`, `serveBridge`, `dial`; `Profiles.grantOf`; `Config.compose`; `Systemd.start`.
 
-### The tunnel reaches only public addresses, on port 443
+### The tunnel reaches only public addresses, on port 443, unless its proxy resolves the name
 
 The tunnel carries `CONNECT` and nothing else: to port 443, and to a hostname, never an address or a
 pattern (`parseConnect`). Under `restricted` the name has to be one the policy lists, matched
@@ -444,6 +456,16 @@ it. Under `internet` no hello is read, since any public name could be the `CONNE
 A listed name that resolves to a routable address private to a VPN this host is on passes every
 check here, and is reached.
 
+With an upstream proxy, each connection is made through it (`dial`). Under `socks5://` the name is
+still resolved on this host and each address judged as above, and the proxy is handed an address
+that passed. Under `http://`, `https://` and `socks5h://` the proxy resolves the name, on its own
+network, and is handed the name, so no address is known here to check: the name checks hold
+(`allowTunnel`, and under `restricted` the ClientHello's), and the address check is the proxy's,
+which does none of these. `localhost` and the names beneath it are refused, since they name the
+proxy's own machine (`serveTunnel`). So under `restricted` a listed name reaches whatever it
+resolves to at the proxy, and under `internet` the guest reaches any name the proxy can: behind a
+company's proxy, its internal sites, and with a proxy on this host, this host's own services on 443.
+
 The one exception is a host the broker's grants reach, `tlsNames`: each host of a profile grant. A
 `CONNECT` to one is not tunnelled anywhere: whatever the destinations, it is joined to the broker's
 own TLS listener (`serveTunnel`), where each request is decided and constructed as on the broker's
@@ -460,18 +482,20 @@ under a user layer's `restricted` ceiling each has to be in its `tunnelCeiling`,
 igloo ships, as it ships it (`Config.compose`).
 
 **Held by:** `broker.ts`: `parseConnect`, `allowTunnel`, `isReachableAddress`, `isHostAddress`,
-`publicDestinations`, `serveTunnel`, `serveTls`; `Tls.ensure`.
+`publicDestinations`, `serveTunnel`, `serveTls`, `dial`; `Tls.ensure`.
 
 ### The broker reaches no other VM, no Unix socket but its own, and no TCP port but those it uses
 
 The broker runs under `igloo-landlock` (`Vm.brokerArgv`). It may connect over TCP only to the ports
 `connectPorts` names — 443, for every profile and the tunnel; 53, for a resolver that retries over
-TCP; and each granted model server's port — on any address. It may bind no TCP port, and connect to
-no abstract Unix socket made outside its restriction. Landlock governs TCP sockets alone, so
-`igloo-landlock` also refuses the sockets that would reach a port without it: every IP socket that
-is neither TCP nor UDP, among them MPTCP's, SCTP's and SMC's, every `AF_SMC` socket, and io_uring,
-which would make one without `socket()`. It refuses to run the broker on a kernel without Landlock
-ABI 6 or seccomp filters rather than run it unrestricted.
+TCP; and each granted model server's port — on any address. With an upstream proxy, its port takes
+443's place, since every connection but a model server's goes to it: one made around the proxy is
+refused by the kernel. A proxy on 443 leaves 443, and the route is then the broker's alone to hold.
+It may bind no TCP port, and connect to no abstract Unix socket made outside its restriction.
+Landlock governs TCP sockets alone, so `igloo-landlock` also refuses the sockets that would reach a
+port without it: every IP socket that is neither TCP nor UDP, among them MPTCP's, SCTP's and SMC's,
+every `AF_SMC` socket, and io_uring, which would make one without `socket()`. It refuses to run the
+broker on a kernel without Landlock ABI 6 or seccomp filters rather than run it unrestricted.
 
 Its unit has user, mount, PID and IPC namespaces of its own and no capabilities, and an empty root.
 In that root are the store, read-only, which holds bun, the broker and `igloo-landlock`; the files
@@ -571,7 +595,9 @@ The broker's TLS key is not a credential's value but is held as one. `Tls.ensure
 host and keeps it in `.igloo/tls/`, mode 0600 in a 0700 directory, outside both shares, as the
 host's SSH key is kept in `.igloo/ssh/`. It reaches the broker by `LoadCredential=` under a name no
 secret may take (`Config.ts`'s `composeSecrets`), and the broker takes it out of the credentials its
-grants name before it serves anything, so no grant can send it upstream (`broker.ts`'s `main`).
+grants name before it serves anything, so no grant can send it upstream (`broker.ts`'s `main`). The
+upstream proxy's password is held the same way, under a name of its own, and sent only to the proxy:
+as `Proxy-Authorization`, or by SOCKS5's user name and password (`dial`).
 
 **Held by:** `Secrets.ts`, `Systemd.startArgs`, `Systemd.CredentialHolder`, `Vm.launch`, `Vm.ts`'s
 `ensureBroker`, `broker.ts`'s `upstreamHeaders`, `audit` and `main`, `mkRunner`'s `credentialArgs`,

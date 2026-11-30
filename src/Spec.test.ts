@@ -30,6 +30,7 @@ const policy: Config.Policy = {
   ports: [],
   secrets: [],
   tunnel: [],
+  upstreamProxy: undefined,
   vcpu: 2,
 }
 
@@ -542,5 +543,47 @@ describe('a profile, from its definition to the broker', () => {
     assert.strictEqual(decide('POST', 'https://api.runpod.io/v2/pods'), 'Deny')
     assert.strictEqual(decide('POST', 'https://api.runpod.ai/v2/ep1/run'), 'Deny')
     assert.strictEqual(plan.runner.brokerEnv['RUNPOD_API_KEY'], Broker.guestPlaceholderKey)
+  })
+})
+
+describe('Spec.fromConfig, with an upstream proxy', () => {
+  const proxy: Config.UpstreamProxySetting = {
+    password: { layer: 'user', source: file('/secrets/proxy') },
+    proxy: { host: 'proxy.example', port: 3128, scheme: 'http', user: 'me' },
+  }
+
+  it('holds its password as a brokered credential, read where its layer is', () => {
+    const plan = planFor({ tunnel: 'any', upstreamProxy: proxy })
+    assert.deepStrictEqual(plan.brokered, [
+      {
+        cwd: facts.userLayerDir ?? '/',
+        hostPath: `${facts.runtimeDir}/broker-credentials/upstream-proxy.password`,
+        name: 'upstream-proxy.password',
+        source: file('/secrets/proxy'),
+      },
+    ])
+    assert.notInclude(JSON.stringify(plan.runner), 'proxy.example')
+  })
+
+  it('fetches nothing for a VM with no broker, nor records a proxy it would not use', () => {
+    const plan = planFor({ network: 'none', upstreamProxy: proxy })
+    assert.isFalse(plan.broker)
+    assert.isEmpty(plan.brokered)
+    assert.isUndefined(plan.upstreamProxy)
+  })
+
+  it('records the proxy and its user apart from the rest, and only when there is one', () => {
+    const base = planFor({ tunnel: 'any' })
+    const proxied = planFor({ tunnel: 'any', upstreamProxy: proxy })
+    assert.isUndefined(base.upstreamProxy)
+    assert.strictEqual(proxied.upstreamProxy, 'http://proxy.example:3128 user=me')
+    assert.strictEqual(proxied.hostSide, base.hostSide)
+    assert.strictEqual(
+      planFor({
+        tunnel: 'any',
+        upstreamProxy: { password: undefined, proxy: { ...proxy.proxy, scheme: 'socks5' } },
+      }).upstreamProxy,
+      'socks5://proxy.example:3128 user=me',
+    )
   })
 })
