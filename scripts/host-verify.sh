@@ -757,6 +757,8 @@ cleanup() {
 		(cd "$project" && "$repo/bin/igloo" down) >>"$out/steps/down.txt" 2>&1
 	fi
 	[ -z "${model_server:-}" ] || kill "$model_server" 2>/dev/null
+	# shellcheck disable=SC2086 # the proxies' PIDs, split on purpose
+	[ -z "${proxy_pids:-}" ] || kill $proxy_pids 2>/dev/null
 	rm -rf "$scratch" "${home_probe:-}" "${other_vm:-}"
 	[ -z "${siblings:-}" ] || rm -rf "$siblings"-*
 	# On stdin, so that no credential is ever an argument a process listing shows.
@@ -3888,6 +3890,158 @@ GUEST
 			else
 				verdict FAIL up-internet "an internet VM did not come up — read steps/up-internet.txt"
 			fi
+			# ------------------------------------------------ an upstream proxy --
+			#
+			# The broker's connections through a real HTTP proxy, which wants a user
+			# name and password, and a real SOCKS5 proxy, each on this machine's
+			# loopback: a request the broker makes with a key, at the profile the
+			# user layer defines at gitlab.com, and a tunnel to pypi.org. What passed
+			# through each is counted from the proxy's own log, so it is the proxy's
+			# word rather than the broker's. The HTTP proxy is the user layer's and
+			# the SOCKS5 one the project's, which replaces it.
+			section "an upstream proxy"
+			proxy_dir="$scratch/upstream-proxy"
+			mkdir -p "$proxy_dir"
+			if ! command -v tinyproxy >/dev/null || ! command -v microsocks >/dev/null; then
+				verdict FAIL upstream-proxy-tools "tinyproxy or microsocks is not on PATH — run this in the flake's devshell"
+			else
+				loopback_port() {
+					bun -e 'const s = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } }); console.log(s.port); s.stop(true)'
+				}
+				http_proxy_port=$(loopback_port)
+				socks_proxy_port=$(loopback_port)
+				# Generated for this run, and read by the broker from a file as any
+				# password source is. tinyproxy is given it in its own config file.
+				proxy_password=$(head -c 18 /dev/urandom | base64 | tr -d '/+=')
+				printf '%s' "$proxy_password" >"$proxy_dir/password"
+				cat >"$proxy_dir/tinyproxy.conf" <<EOF
+Port $http_proxy_port
+Listen 127.0.0.1
+Timeout 60
+LogFile "$proxy_dir/tinyproxy.log"
+LogLevel Connect
+MaxClients 100
+Allow 127.0.0.1
+ConnectPort 443
+BasicAuth igloo-verify $proxy_password
+EOF
+				tinyproxy -d -c "$proxy_dir/tinyproxy.conf" >"$proxy_dir/tinyproxy.out" 2>&1 &
+				proxy_pids="$!"
+				microsocks -i 127.0.0.1 -p "$socks_proxy_port" >"$proxy_dir/microsocks.log" 2>&1 &
+				proxy_pids="$proxy_pids $!"
+
+				cat >"$broker_config/igloo/igloo-policy.nix" <<EOF
+{
+  secrets.IGLOO_VERIFY_PROFILE = {
+    source = { file = "$broker_config/from-file"; };
+    mode = "broker";
+    profile = "igloo-verify";
+    hosts = [ "gitlab.com" ];
+    allow = [ "projects" ];
+    projects = [ "$project" ];
+  };
+  profiles.igloo-verify = {
+    placeholders = [ "IGLOO_VERIFY_TOKEN" ];
+    hosts."gitlab.com".send.header = "PRIVATE-TOKEN";
+    allow.projects."gitlab.com" = [ { method = "GET"; path = "api/v4/projects"; } ];
+  };
+  tunnelCeiling = [ "gitlab.com" "pypi.org" ];
+  upstreamProxy = {
+    url = "http://127.0.0.1:$http_proxy_port";
+    user = "igloo-verify";
+    password = { file = "$proxy_dir/password"; };
+  };
+}
+EOF
+				printf '{ network = "restricted"; tunnel = [ "pypi.org" ]; }\n' >"$project/igloo-policy.nix"
+
+				# Each through the guest's own route: the brokered request by the
+				# host's name, which the tunnel hands to the broker, and the tunnel
+				# to a listed name.
+				through_proxy() { # through_proxy <label> — the guest's two requests, into artifacts/upstream-proxy-<label>.txt
+					{
+						echo "=== a request the broker makes with the key, at gitlab.com"
+						guest 'timeout 60 curl -sS -o /dev/null -w "gitlab %{http_code}\n" "https://gitlab.com/api/v4/projects?per_page=1" 2>&1'
+						echo
+						echo "=== a tunnel to pypi.org"
+						guest 'timeout 60 curl -sS -x http://127.0.0.1:3129 -o /dev/null -w "pypi %{http_code}\n" https://pypi.org/simple/six/ 2>&1'
+						echo
+						echo "=== the broker's listening line, and its connections out"
+						grep -E '"event":"(listening|bridge-error|tunnel-open|tunnel-deny)"' "$(boot_log broker.log)" |
+							sed -E 's/"grants":\[[^]]*\]/"grants":[…]/'
+					} >"$out/artifacts/upstream-proxy-$1.txt" 2>&1
+				}
+
+				step down-for-proxy -- "$repo/bin/igloo" down
+				vm_up=""
+				if step up-proxy-http -- "$repo/bin/igloo" up; then
+					vm_up=yes
+					keep_boot up-proxy-http
+					through_proxy http
+					proxy_unit=$(own_units 'igloo-*-broker.service' | head -1)
+					systemctl --user show "$proxy_unit" -p ExecStart >"$out/artifacts/upstream-proxy-landlock.txt" 2>&1
+					# The ports igloo-landlock is given, from the broker's command line.
+					allowed=$(grep -o -- '--connect-tcp [0-9]*' "$out/artifacts/upstream-proxy-landlock.txt" | awk '{print $2}' | sort -n | tr '\n' ' ')
+					echo "allowed: $allowed" >>"$out/artifacts/upstream-proxy-landlock.txt"
+					if grep -qw "$http_proxy_port" <<<"$allowed" && ! grep -qw 443 <<<"$allowed"; then
+						verdict PASS upstream-proxy-landlock "with a proxy, the broker may connect to the proxy's port and not to 443"
+					else
+						verdict FAIL upstream-proxy-landlock "the broker's ports were $allowed — read artifacts/upstream-proxy-landlock.txt"
+					fi
+					brokered=$(grep -c 'Request (file descriptor [0-9]*): CONNECT gitlab.com:443 ' "$proxy_dir/tinyproxy.log")
+					tunnelled=$(grep -c 'Request (file descriptor [0-9]*): CONNECT pypi.org:443 ' "$proxy_dir/tinyproxy.log")
+					printf 'tinyproxy: %s CONNECT to gitlab.com, %s to pypi.org\n' "$brokered" "$tunnelled" >>"$out/artifacts/upstream-proxy-http.txt"
+					if [ "$brokered" -ge 1 ] && [ "$tunnelled" -ge 1 ] &&
+						grep -q '^gitlab [1-5]' "$out/artifacts/upstream-proxy-http.txt" &&
+						grep -q '^pypi 200' "$out/artifacts/upstream-proxy-http.txt"; then
+						verdict PASS upstream-proxy-http "a brokered request and a guest tunnel go through an HTTP proxy that wants a user name and password: $brokered and $tunnelled CONNECT in its log"
+					else
+						verdict FAIL upstream-proxy-http "tinyproxy logged $brokered CONNECT to gitlab.com and $tunnelled to pypi.org — read artifacts/upstream-proxy-http.txt"
+					fi
+
+					# A proxy changed under a running VM is reported, and not applied.
+					printf '{ network = "restricted"; tunnel = [ "pypi.org" ]; upstreamProxy = "socks5h://127.0.0.1:%s"; }\n' \
+						"$socks_proxy_port" >"$project/igloo-policy.nix"
+					step up-proxy-changed -- "$repo/bin/igloo" up
+					if grep -q "the broker's upstream proxy" "$out/steps/up-proxy-changed.txt"; then
+						verdict PASS upstream-proxy-drift "a proxy changed while the VM runs is reported as one of what it was launched before"
+					else
+						verdict FAIL upstream-proxy-drift "up did not report the changed proxy — read steps/up-proxy-changed.txt"
+					fi
+				else
+					verdict FAIL upstream-proxy-http "a VM with an HTTP proxy did not come up — read steps/up-proxy-http.txt"
+				fi
+
+				printf '{ network = "restricted"; tunnel = [ "pypi.org" ]; upstreamProxy = "socks5h://127.0.0.1:%s"; }\n' \
+					"$socks_proxy_port" >"$project/igloo-policy.nix"
+				step down-for-socks -- "$repo/bin/igloo" down
+				vm_up=""
+				if step up-proxy-socks -- "$repo/bin/igloo" up; then
+					vm_up=yes
+					keep_boot up-proxy-socks
+					through_proxy socks
+					brokered=$(grep -c 'connected to gitlab.com:443$' "$proxy_dir/microsocks.log")
+					tunnelled=$(grep -c 'connected to pypi.org:443$' "$proxy_dir/microsocks.log")
+					printf 'microsocks: %s connections to gitlab.com, %s to pypi.org\n' "$brokered" "$tunnelled" >>"$out/artifacts/upstream-proxy-socks.txt"
+					if [ "$brokered" -ge 1 ] && [ "$tunnelled" -ge 1 ] &&
+						grep -q '^gitlab [1-5]' "$out/artifacts/upstream-proxy-socks.txt" &&
+						grep -q '^pypi 200' "$out/artifacts/upstream-proxy-socks.txt"; then
+						verdict PASS upstream-proxy-socks "a brokered request and a guest tunnel go through a SOCKS5 proxy given the name, the project's replacing the user layer's: $brokered and $tunnelled connections in its log"
+					else
+						verdict FAIL upstream-proxy-socks "microsocks logged $brokered connections to gitlab.com and $tunnelled to pypi.org — read artifacts/upstream-proxy-socks.txt"
+					fi
+				else
+					verdict FAIL upstream-proxy-socks "a VM with a SOCKS5 proxy did not come up — read steps/up-proxy-socks.txt"
+				fi
+
+				# What the later blocks expect: the internet section's project, with
+				# no proxy, and the proxies gone.
+				printf '{ network = "internet"; }\n' >"$project/igloo-policy.nix"
+				# shellcheck disable=SC2086 # two PIDs, split on purpose
+				kill $proxy_pids 2>/dev/null
+				proxy_pids=""
+			fi
+
 			# Scoped to that check: later blocks declare their own policy, and a
 			# content layer left behind would be in their builds too.
 			rm -f "$project/igloo.nix" "$project/workspace/igloo-verify-curl.nix"
@@ -4097,6 +4251,9 @@ run_time=$(printf '%dm%02ds' $((run_ms / 60000)) $((run_ms / 1000 % 60)))
 	echo "  hands its daemons is unexercised."
 	echo "- A broker under load, or more than one VM brokering at once. Both"
 	echo "  launches here are sequential and single-request."
+	echo "- An \`https://\` upstream proxy, and a SOCKS5 one that wants a user name and"
+	echo "  password. The tests run both against proxies of their own; the proxies"
+	echo "  here are tinyproxy over plain HTTP and microsocks without authentication."
 } >"$out/summary.md"
 
 say ""
