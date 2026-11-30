@@ -56,7 +56,7 @@
       // The broker is a standalone program that imports nothing, Effect
       // included, so Effect's idioms do not apply to it, or to its tests,
       // which drive it the same way.
-      "files": ["src/broker.ts", "src/broker.test.ts"],
+      "files": ["src/broker.ts", "src/broker.test.ts", "src/broker.proxy.test.ts"],
       "rules": {
         "effecttsgo/async-function": "off",
         "effecttsgo/global-console": "off",

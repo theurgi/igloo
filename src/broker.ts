@@ -61,7 +61,7 @@ import { createSocket } from 'node:dgram'
 import { lstatSync, readdirSync, readFileSync, unlinkSync } from 'node:fs'
 
 const usage =
-  'usage: broker <socket-path> [--grants <json>] [--proxy <socket-path>] [--tunnel <json>] [--tls <socket-path>]'
+  'usage: broker <socket-path> [--grants <json>] [--proxy <socket-path>] [--tunnel <json>] [--tls <socket-path>] [--upstream-proxy <json> --bridge <socket-path>]'
 
 /**
  * Call a model server on this host's loopback, at the port the grant names.
@@ -2769,9 +2769,22 @@ const TUNNEL_PORT = 443
  *
  * The launch allows a port on every address. That a model server's port is
  * reached on loopback alone is `routeModelServer`'s doing.
+ *
+ * With an upstream proxy, every connection but a model server's goes to the
+ * proxy, so its port replaces 443: a connection made to an upstream directly,
+ * around the proxy, is refused by the kernel. 53 stays, for the proxy's own
+ * name and for a `socks5://` destination, which the broker resolves. A proxy
+ * on 443 keeps 443, and then the route is the broker's to hold alone.
  */
-export const connectPorts = (grants: readonly Grant[]): readonly number[] => [
-  ...new Set([443, 53, ...grants.filter(isModelServerGrant).map(grant => grant.port)]),
+export const connectPorts = (
+  grants: readonly Grant[],
+  proxy?: UpstreamProxy,
+): readonly number[] => [
+  ...new Set([
+    proxy === undefined ? 443 : proxy.port,
+    53,
+    ...grants.filter(isModelServerGrant).map(grant => grant.port),
+  ]),
 ]
 
 /** One DNS label, and no more than a name is: letters, digits, hyphen. */
@@ -3954,6 +3967,652 @@ const endWhenWritten = (socket: import('bun').Socket<unknown>, side: Side): void
 }
 
 /**
+ * Whether each scheme `upstreamProxy` takes has the proxy resolve a name
+ * itself, as curl reads the scheme: `socks5://` is handed an address the
+ * broker resolved and checked, and the other three a name.
+ */
+const proxySchemes = { http: true, https: true, socks5: false, socks5h: true } as const
+
+export type ProxyScheme = keyof typeof proxySchemes
+
+/**
+ * The proxy every connection of the broker's goes through, but a model
+ * server's, which is on loopback: as the policy names it, with the user name
+ * it authenticates as, if it takes one. The password is a credential, and is
+ * not here (`upstreamProxyPasswordCredential`).
+ *
+ * `host` is a lowercased name or an address, an IPv6 one without brackets.
+ */
+export interface UpstreamProxy {
+  readonly host: string
+  readonly port: number
+  readonly scheme: ProxyScheme
+  readonly user?: string
+}
+
+/** The name an upstream proxy's password reaches the broker under, beside the brokered credentials. */
+export const upstreamProxyPasswordCredential = 'upstream-proxy.password'
+
+/** Whether the proxy, rather than the broker, resolves a destination's name. */
+export const proxyResolves = (proxy: UpstreamProxy): boolean => proxySchemes[proxy.scheme]
+
+/** The proxy as a URL, which is how the log and the policy name it: never with a credential. */
+export const proxyUrl = (proxy: UpstreamProxy): string =>
+  `${proxy.scheme}://${proxy.host.includes(':') ? `[${proxy.host}]` : proxy.host}:${String(proxy.port)}`
+
+const isProxyHost = (host: string): boolean =>
+  isHostname(host) || ipv4Octets(host) !== undefined || ipv6Groups(host) !== undefined
+
+const isProxyScheme = (scheme: string): scheme is ProxyScheme => Object.hasOwn(proxySchemes, scheme)
+
+/**
+ * Why a proxy's user name cannot be sent, or `undefined` if it can: RFC 1929
+ * gives a user name one byte of length, and Basic authentication ends the user
+ * name at the first `:`.
+ */
+export const proxyUserProblem = (user: string): string | undefined => {
+  const bytes = Buffer.byteLength(user)
+  if (bytes === 0 || bytes > 255) return 'must be 1 to 255 bytes'
+  if (user.includes(':')) return 'cannot hold a `:`, which ends a user name in Basic authentication'
+  return undefined
+}
+
+/** Why a proxy's password cannot be sent, or `undefined` if it can: RFC 1929's bound on its length. */
+export const proxyPasswordProblem = (password: string): string | undefined => {
+  const bytes = Buffer.byteLength(password)
+  return bytes === 0 || bytes > 255 ? 'must be 1 to 255 bytes' : undefined
+}
+
+/**
+ * Read a proxy's URL: one of the four schemes, a host and a port, and nothing
+ * else. The reason a URL is refused completes a sentence about it.
+ *
+ * Read by hand rather than by `URL`, which drops a port that is its scheme's
+ * default and reads the host of a scheme it does not know as opaque text. A
+ * port is required: a proxy's port is whatever its operator chose, and a
+ * default guessed here would be a connection to the wrong one.
+ */
+export const readProxyUrl = (
+  url: string,
+): Omit<UpstreamProxy, 'user'> | { readonly message: string } => {
+  const example = 'such as "http://proxy.example:3128" or "socks5h://proxy.example:1080"'
+  const head = /^([a-z][a-z0-9+.-]*):\/\//i.exec(url)
+  if (head === null) {
+    return {
+      message: `is ${JSON.stringify(url)}, which is not a proxy's URL: write one ${example}`,
+    }
+  }
+  const scheme = (head[1] ?? '').toLowerCase()
+  if (!isProxyScheme(scheme)) {
+    return {
+      message: `is a ${scheme}:// proxy, which igloo does not speak: write an http://, https://, socks5:// or socks5h:// one`,
+    }
+  }
+  const authority = url.slice(head[0].length).replace(/\/$/, '')
+  if (authority.includes('@')) {
+    return {
+      message:
+        'carries credentials in its URL, which is written where every user on this machine can read it. Write the URL without them, and give the user name as `user` and where the password is read from as `password`: `{ url = "…"; user = "…"; password = { command = [ "…" ]; }; }`',
+    }
+  }
+  if (/[/?#]/.test(authority)) {
+    return {
+      message: `has a path, a query or a fragment, which a proxy takes none of: write only its scheme, host and port, ${example}`,
+    }
+  }
+  const bracketed = /^\[([^\]]*)\](?::(.*))?$/.exec(authority)
+  const colon = authority.lastIndexOf(':')
+  const host = (
+    bracketed !== null ? (bracketed[1] ?? '') : colon === -1 ? authority : authority.slice(0, colon)
+  ).toLowerCase()
+  const port =
+    bracketed !== null ? bracketed[2] : colon === -1 ? undefined : authority.slice(colon + 1)
+  if (
+    bracketed !== null ? ipv6Groups(host) === undefined : !isProxyHost(host) || host.includes(':')
+  ) {
+    return {
+      message: `names ${JSON.stringify(host)} as the proxy's host, which is neither a host name nor an address. An IPv6 address goes in brackets, as in "http://[2001:db8::1]:3128"`,
+    }
+  }
+  if (port === undefined || port === '') {
+    return {
+      message: `names no port. Write the one the proxy listens on, as in "${scheme}://${bracketed === null ? host : `[${host}]`}:${scheme === 'http' ? '3128' : scheme === 'https' ? '443' : '1080'}"`,
+    }
+  }
+  if (!/^\d{1,5}$/.test(port) || !isTcpPort(Number(port))) {
+    return { message: `names port ${JSON.stringify(port)}, which is not one from 1 to 65535` }
+  }
+  return { host, port: Number(port), scheme }
+}
+
+/**
+ * Read the upstream proxy this broker is to use, from its command line.
+ *
+ * Fails closed and loudly, as `parseGrants` does: a broker that could not read
+ * its proxy and connected directly would send its requests by a route the
+ * policy does not name, where the network may not let them through, or may
+ * record them.
+ */
+export const parseUpstreamProxy = (
+  json: string,
+): { readonly proxy: UpstreamProxy } | { readonly message: string } => {
+  let raw: unknown
+  try {
+    raw = JSON.parse(json)
+  } catch {
+    return { message: '--upstream-proxy is not JSON' }
+  }
+  if (!isObject(raw) || Array.isArray(raw)) {
+    return { message: '--upstream-proxy must be a JSON object' }
+  }
+  const { host, port, scheme, user } = raw
+  const unknown = Object.keys(raw).find(key => !['host', 'port', 'scheme', 'user'].includes(key))
+  if (unknown !== undefined) return { message: `--upstream-proxy has an unknown field ${unknown}` }
+  if (typeof scheme !== 'string' || !isProxyScheme(scheme)) {
+    return {
+      message: `--upstream-proxy's scheme ${JSON.stringify(scheme)} is not one igloo speaks`,
+    }
+  }
+  if (typeof host !== 'string' || host !== host.toLowerCase() || !isProxyHost(host)) {
+    return {
+      message: `--upstream-proxy's host ${JSON.stringify(host)} is not a host name or an address`,
+    }
+  }
+  if (!isTcpPort(port)) {
+    return { message: `--upstream-proxy's port ${JSON.stringify(port)} is not a TCP port` }
+  }
+  if (user !== undefined) {
+    const problem = typeof user === 'string' ? proxyUserProblem(user) : 'must be a string'
+    if (problem !== undefined) return { message: `--upstream-proxy's user ${problem}` }
+  }
+  return {
+    proxy: { host, port, scheme, ...(typeof user === 'string' ? { user } : {}) },
+  }
+}
+
+/**
+ * How the broker reaches a destination through its proxy: the proxy, the
+ * password it authenticates with when it names a user, and, for a test's
+ * `https://` proxy, the authority its certificate is checked against in place
+ * of Bun's own.
+ */
+export interface ProxyRoute {
+  readonly ca?: string
+  readonly password: string | undefined
+  readonly proxy: UpstreamProxy
+}
+
+/**
+ * A connection to a destination, ready for its bytes, with any of the
+ * destination's that came with the proxy's answer; or why there is none, as a
+ * sentence the log and the guest's refusal can both carry.
+ */
+export type Dialed =
+  | {
+      readonly _tag: 'Dialed'
+      readonly early: Uint8Array
+      readonly socket: import('bun').Socket<unknown>
+    }
+  | { readonly _tag: 'Failed'; readonly reason: string }
+
+/** The longest answer to a `CONNECT` read before it is refused: far past any proxy's. */
+const maxProxyHeadBytes = 16 * 1024
+
+/**
+ * What each reply code RFC 1928 assigns says, as the reason a connection
+ * through a SOCKS5 proxy failed.
+ */
+const socksReplies = (target: string): Readonly<Record<number, string>> => ({
+  1: `the proxy failed to connect to ${target}`,
+  2: `the proxy's rules do not allow a connection to ${target}`,
+  3: `the proxy has no route to ${target}'s network`,
+  4: `the proxy cannot reach ${target}`,
+  5: `${target} refused the proxy's connection`,
+  6: `${target} did not answer the proxy in time`,
+  7: 'the proxy does not take CONNECT',
+  8: `the proxy does not take ${target}'s type of address`,
+})
+
+/** A host as a `CONNECT` line or a `Host` header writes it: an IPv6 address in brackets. */
+const authorityOf = (host: string, port: number): string =>
+  `${host.includes(':') ? `[${host}]` : host}:${String(port)}`
+
+/**
+ * The SOCKS5 request to connect to `host` on `port` (RFC 1928): an IPv4 or
+ * IPv6 address as its bytes, and anything else as a name.
+ */
+const socksRequest = (host: string, port: number): Uint8Array => {
+  const v4 = ipv4Octets(host)
+  const v6 = v4 === undefined ? ipv6Groups(host.toLowerCase()) : undefined
+  const name = Buffer.from(host)
+  const address =
+    v4 !== undefined
+      ? [1, ...v4]
+      : v6 !== undefined
+        ? [4, ...v6.flatMap(group => [group >> 8, group & 0xff])]
+        : [3, name.byteLength, ...name]
+  return new Uint8Array([5, 1, 0, ...address, port >> 8, port & 0xff])
+}
+
+/**
+ * Connect to `host` on `port`, directly or through `via`'s proxy, and hand
+ * the connection to `handlers` once it carries the destination's bytes.
+ *
+ * Through a proxy, the connection is the proxy's until its handshake is done:
+ * an HTTP proxy's `CONNECT`, over TLS for an `https://` one, or SOCKS5's
+ * (RFC 1928) with a user name and password where the proxy names a user
+ * (RFC 1929). Each answer is read strictly, a byte at a time if it comes so,
+ * and anything it does not allow fails the dial with a reason; what arrives
+ * after it is the destination's, and is answered as `early`. A proxy that
+ * closes, or stops answering until `signal` aborts, fails it too, and the
+ * connection to it is closed.
+ *
+ * Nothing is resolved here: a name is given to the proxy, or to `Bun.connect`
+ * without one.
+ */
+export const dial = async (
+  host: string,
+  port: number,
+  via: ProxyRoute | undefined,
+  handlers: import('bun').SocketHandler,
+  signal?: AbortSignal,
+): Promise<Dialed> => {
+  const target = authorityOf(host, port)
+  if (via === undefined) {
+    try {
+      const socket = await Bun.connect({ hostname: host, port, socket: handlers })
+      return { _tag: 'Dialed', early: new Uint8Array(), socket }
+    } catch {
+      return { _tag: 'Failed', reason: `${target} refused the connection` }
+    }
+  }
+
+  const { password, proxy } = via
+  const proxied = Promise.withResolvers<Dialed>()
+  let settled = false
+  // Whether the connection is the caller's: only a dial that succeeded hands it
+  // over, and a failed one's events, its close among them, are the dial's.
+  let handedOver = false
+  let connection: import('bun').Socket<unknown> | undefined
+  const settle = (result: Dialed): void => {
+    if (settled) return
+    settled = true
+    signal?.removeEventListener('abort', aborted)
+    if (result._tag === 'Failed') connection?.end()
+    proxied.resolve(result)
+  }
+  const fail = (reason: string): void => {
+    settle({ _tag: 'Failed', reason })
+  }
+  const aborted = (): void => {
+    fail(`the proxy did not answer for ${target}`)
+  }
+  if (signal?.aborted === true)
+    return { _tag: 'Failed', reason: `the proxy did not answer for ${target}` }
+  signal?.addEventListener('abort', aborted)
+
+  const credentials =
+    proxy.user === undefined || password === undefined ? undefined : { password, user: proxy.user }
+  const demanded = 'the proxy requires authentication, and `upstreamProxy` names no user'
+  let received: Uint8Array = new Uint8Array()
+  // The step the handshake is at, which reads what has been received and
+  // answers whether it took all it needs: `false` waits for more.
+  let step: (socket: import('bun').Socket<unknown>) => boolean
+  const take = (bytes: number): Uint8Array => {
+    const taken = received.subarray(0, bytes)
+    received = received.subarray(bytes)
+    return taken
+  }
+  const opened = (socket: import('bun').Socket<unknown>): void => {
+    // From here the bytes are the destination's.
+    step = () => false
+    handedOver = true
+    const early = received
+    received = new Uint8Array()
+    settle({ _tag: 'Dialed', early, socket })
+  }
+
+  const greet = (socket: import('bun').Socket<unknown>): void => {
+    if (proxy.scheme === 'http' || proxy.scheme === 'https') {
+      const authorization =
+        credentials === undefined
+          ? ''
+          : `Proxy-Authorization: Basic ${Buffer.from(`${credentials.user}:${credentials.password}`).toString('base64')}\r\n`
+      socket.write(`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n${authorization}\r\n`)
+      step = answered => {
+        const end = Buffer.from(received).indexOf('\r\n\r\n')
+        if (end === -1) {
+          if (received.byteLength > maxProxyHeadBytes) {
+            fail("the proxy's answer to CONNECT is longer than any proxy sends")
+          }
+          return false
+        }
+        const head = Buffer.from(take(end + 4)).toString('latin1')
+        const status = /^HTTP\/1\.[01] (\d{3})(?: [^\r\n]*)?\r\n/.exec(head)?.[1]
+        if (status === undefined) {
+          fail("the proxy's answer to CONNECT is not HTTP")
+        } else if (status.startsWith('2')) {
+          opened(answered)
+        } else if (status === '407') {
+          fail(
+            credentials === undefined ? demanded : 'the proxy refused its user name and password',
+          )
+        } else {
+          fail(`the proxy refused CONNECT to ${target} with status ${status}`)
+        }
+        return true
+      }
+      return
+    }
+
+    const offered = credentials === undefined ? [0] : [0, 2]
+    socket.write(new Uint8Array([5, offered.length, ...offered]))
+    const request = (answered: import('bun').Socket<unknown>): void => {
+      answered.write(socksRequest(host, port))
+      step = () => {
+        if (received.byteLength < 5) return false
+        const [version, reply, reserved, type, length = 0] = received
+        if (version !== 5 || reserved !== 0) {
+          fail("the proxy's answer to CONNECT is not SOCKS5")
+          return true
+        }
+        const address = type === 1 ? 4 : type === 4 ? 16 : type === 3 ? 1 + length : undefined
+        if (address === undefined) {
+          fail("the proxy's answer to CONNECT has an address of no type SOCKS5 defines")
+          return true
+        }
+        if (received.byteLength < 4 + address + 2) return false
+        take(4 + address + 2)
+        if (reply === 0) {
+          opened(answered)
+        } else {
+          fail(
+            socksReplies(target)[reply ?? -1] ??
+              `the proxy answered with SOCKS5 reply ${String(reply)}, which RFC 1928 does not assign`,
+          )
+        }
+        return true
+      }
+    }
+    step = answered => {
+      if (received.byteLength < 2) return false
+      const [version, method] = take(2)
+      if (version !== 5) {
+        fail("the proxy's answer is not SOCKS5")
+      } else if (method === 0xff) {
+        fail(
+          credentials === undefined
+            ? demanded
+            : 'the proxy takes neither no authentication nor a user name and password',
+        )
+      } else if (method === 0) {
+        request(answered)
+      } else if (method === 2 && credentials !== undefined) {
+        const user = Buffer.from(credentials.user)
+        const secret = Buffer.from(credentials.password)
+        answered.write(new Uint8Array([1, user.byteLength, ...user, secret.byteLength, ...secret]))
+        step = authenticated => {
+          if (received.byteLength < 2) return false
+          const [subversion, status] = take(2)
+          if (subversion !== 1)
+            fail("the proxy's answer to its user name and password is not RFC 1929's")
+          else if (status !== 0) fail('the proxy refused its user name and password')
+          else request(authenticated)
+          return true
+        }
+      } else {
+        fail(`the proxy chose authentication method ${String(method)}, which was not offered`)
+      }
+      return true
+    }
+  }
+
+  // Until the handshake is done, every event is the dial's; after it, the
+  // caller's, if it succeeded.
+  step = () => false
+  const handshaking: import('bun').SocketHandler = {
+    close(socket, error) {
+      if (handedOver) void handlers.close?.(socket, error)
+      else fail('the proxy closed the connection before its answer was whole')
+    },
+    data(socket, chunk) {
+      if (handedOver) {
+        void handlers.data?.(socket, chunk)
+        return
+      }
+      if (settled) return
+      const joined = new Uint8Array(received.byteLength + chunk.byteLength)
+      joined.set(received)
+      joined.set(chunk, received.byteLength)
+      received = joined
+      // Each step that took what it needed leaves the rest to the next.
+      let more = true
+      while (more) more = !settled && step(socket)
+    },
+    drain(socket) {
+      if (handedOver) void handlers.drain?.(socket)
+    },
+    error(socket, error) {
+      if (handedOver) void handlers.error?.(socket, error)
+      else fail('the connection to the proxy failed')
+    },
+    handshake(socket, success) {
+      if (settled) return
+      if (success) greet(socket)
+      else fail(`the proxy's certificate is not valid for ${proxy.host}`)
+    },
+  }
+
+  try {
+    connection = await Bun.connect({
+      hostname: proxy.host,
+      port: proxy.port,
+      socket: handshaking,
+      // Stated, never left to a default: Bun reads an empty `tls` object as no
+      // TLS at all, which would send the CONNECT, and its password, in the clear.
+      ...(proxy.scheme === 'https'
+        ? {
+            tls: {
+              rejectUnauthorized: true,
+              ...(via.ca === undefined ? {} : { ca: via.ca }),
+              ...(isHostname(proxy.host) ? { serverName: proxy.host } : {}),
+            },
+          }
+        : {}),
+    })
+  } catch {
+    settle({ _tag: 'Failed', reason: `the proxy at ${proxyUrl(proxy)} refused the connection` })
+    return proxied.promise
+  }
+  if (settled) {
+    connection.end()
+  } else if (proxy.scheme !== 'https') {
+    // Over TLS, the handshake comes first, and nothing written before it is sent.
+    greet(connection)
+  }
+  return proxied.promise
+}
+
+/** One connection to the bridge: the broker's own `fetch`, on its way to the proxy. */
+interface BridgeState {
+  abort: AbortController
+  client: Side
+  /** The bytes `fetch` sent while its ClientHello was read and its destination dialed. */
+  held: Uint8Array
+  host: string
+  phase: 'hello' | 'opening' | 'piping' | 'done'
+  upstream: Side
+  upstreamSocket: import('bun').Socket<unknown> | undefined
+}
+
+/**
+ * Serve the bridge, which carries the broker's own requests to its proxy.
+ *
+ * `fetch` has no way to be handed a connection, and Bun's takes no SOCKS
+ * proxy, so a request to a profile's host is sent with `unix` set to this
+ * socket (`throughBridge`). `fetch` speaks TLS over it to the host its URL
+ * names, sends that name as the ClientHello's server name, and checks the
+ * certificate against it, so what arrives here is a TLS session this cannot
+ * read and the name it is for. The name is read from the hello and dialed on
+ * 443 through `via`'s proxy, and the bytes piped both ways.
+ *
+ * A name is dialed only if it is one of `names`, the hosts of the broker's
+ * grants, which are the only hosts it sends a request to: what reaches the
+ * proxy is a session for a host a grant names, whatever reaches this socket.
+ * Nothing forwards to it. Each connection carries whatever requests `fetch`
+ * keeps alive on it, all to the one host its hello named.
+ */
+export const serveBridge = (
+  socketPath: string,
+  names: readonly string[],
+  via: ProxyRoute,
+): import('bun').UnixSocketListener<BridgeState> => {
+  const close = (client: import('bun').Socket<BridgeState>, reason: string): void => {
+    audit({
+      event: 'bridge-error',
+      ...(client.data.host === '' ? {} : { host: client.data.host }),
+      reason,
+    })
+    client.data.phase = 'done'
+    client.data.abort.abort()
+    client.data.upstreamSocket?.end()
+    client.end()
+  }
+
+  const open = async (client: import('bun').Socket<BridgeState>, name: string): Promise<void> => {
+    const state = client.data
+    const timer = setTimeout(() => {
+      state.abort.abort()
+    }, tunnelConnectTimeoutMs)
+    const dialed = await dial(
+      name,
+      TUNNEL_PORT,
+      via,
+      {
+        close() {
+          if (state.phase === 'done') return
+          state.phase = 'done'
+          endWhenWritten(client, state.client)
+        },
+        data(socket, chunk) {
+          if (state.phase === 'done') return
+          push(client, state.client, chunk, socket)
+        },
+        drain(socket) {
+          flush(socket, state.upstream, client)
+        },
+        error() {
+          state.phase = 'done'
+          client.end()
+        },
+      },
+      state.abort.signal,
+    )
+    clearTimeout(timer)
+    if (dialed._tag === 'Failed') {
+      if (state.phase === 'opening') close(client, dialed.reason)
+      return
+    }
+    const upstream = dialed.socket
+    if (state.phase !== 'opening') {
+      upstream.end()
+      return
+    }
+    state.upstreamSocket = upstream
+    state.phase = 'piping'
+    if (dialed.early.byteLength > 0) push(client, state.client, dialed.early, upstream)
+    push(upstream, state.upstream, state.held, client)
+    state.held = new Uint8Array()
+    if (state.upstream.pending.length === 0) client.resume()
+  }
+
+  clearStaleSocket(socketPath)
+  return Bun.listen<BridgeState>({
+    socket: {
+      close(client) {
+        const state = client.data
+        const opening = state.phase === 'hello' || state.phase === 'opening'
+        state.phase = 'done'
+        if (opening) state.abort.abort()
+        if (state.upstreamSocket !== undefined) endWhenWritten(state.upstreamSocket, state.upstream)
+      },
+      data(client, chunk) {
+        const state = client.data
+        if (state.phase === 'piping') {
+          if (state.upstreamSocket !== undefined)
+            push(state.upstreamSocket, state.upstream, chunk, client)
+          return
+        }
+        if (state.phase === 'done') return
+        const held = new Uint8Array(state.held.byteLength + chunk.byteLength)
+        held.set(state.held)
+        held.set(chunk, state.held.byteLength)
+        state.held = held
+        if (state.phase !== 'hello') return
+        const read = readClientHello(held)
+        if (read._tag === 'More') {
+          if (held.byteLength > maxClientHelloBytes + 1024) {
+            close(client, 'the TLS ClientHello is larger than any client sends')
+          }
+          return
+        }
+        if (read._tag !== 'Hello') {
+          close(client, 'what arrived is not a TLS ClientHello')
+          return
+        }
+        const name = names.find(each => sameServerName(read.serverName ?? '', each))
+        if (name === undefined) {
+          close(
+            client,
+            read.serverName === undefined
+              ? 'the TLS ClientHello names no server'
+              : 'the TLS ClientHello names a host no grant reaches',
+          )
+          return
+        }
+        state.host = name
+        state.phase = 'opening'
+        client.pause()
+        void open(client, name)
+      },
+      drain(client) {
+        flush(client, client.data.client, client.data.upstreamSocket)
+      },
+      error(client) {
+        client.data.phase = 'done'
+        client.data.abort.abort()
+        client.data.upstreamSocket?.end()
+      },
+      open(client) {
+        client.data = {
+          abort: new AbortController(),
+          client: { ending: false, pending: [] },
+          held: new Uint8Array(),
+          host: '',
+          phase: 'hello',
+          upstream: { ending: false, pending: [] },
+          upstreamSocket: undefined,
+        }
+      },
+    },
+    unix: socketPath,
+  })
+}
+
+/**
+ * How the broker sends a request when it has a proxy: `fetch`, with each
+ * `https://` one carried over the bridge at `socketPath` (`serveBridge`). A
+ * model server's is `http://`, on loopback, and goes as it would without a
+ * proxy. `tls` is for a test's upstream, whose authority `fetch` is to trust.
+ */
+export const throughBridge =
+  (socketPath: string, tls?: { readonly ca: string }): Upstream =>
+  (url, init) =>
+    url.startsWith('https://')
+      ? fetch(url, { ...init, ...(tls === undefined ? {} : { tls }), unix: socketPath })
+      : fetch(url, init)
+
+/**
  * Serve the tunnel: one raw listener, CONNECT and nothing else.
  *
  * Every refusal is written as an HTTP response and the socket closed, because
@@ -3974,6 +4633,14 @@ const endWhenWritten = (socket: import('bun').Socket<unknown>, side: Side): void
  * Under a list of names, the ClientHello of each session has to name the host
  * its `CONNECT` did (`readHello`), and one that has begun has `helloDeadlineMs`
  * to arrive whole, a parameter for the same reason as `destinations`.
+ *
+ * With `via`, every tunnel but one joined to the TLS listener goes through
+ * its proxy (`dial`). Under `socks5://` the broker still resolves the name
+ * and checks each address, and the proxy is handed an address that passed.
+ * Under a scheme whose proxy resolves the name, the proxy is handed the name,
+ * and no address is checked here, since none is known here: the proxy resolves
+ * it, on its own network, and connects to what it finds. `localhost` and the
+ * names beneath it are refused, since they name the proxy's own machine.
  */
 export const serveTunnel = (
   socketPath: string,
@@ -3981,6 +4648,7 @@ export const serveTunnel = (
   destinations: Destinations = publicDestinations,
   answered?: { readonly names: readonly string[]; readonly socket: string },
   helloDeadlineMs = tunnelHelloTimeoutMs,
+  via?: ProxyRoute,
 ): import('bun').UnixSocketListener<TunnelState> => {
   let opened = 0
   // Learned rather than configured: which families a host can actually use
@@ -4094,8 +4762,15 @@ export const serveTunnel = (
     // has to resolve. Any other is connected to the addresses it resolves to.
     let candidates: ReadonlyArray<string | { readonly unix: string }>
     let port = decided.port
+    const byName = via !== undefined && proxyResolves(via.proxy)
     if (answered?.names.includes(decided.host) === true) {
       candidates = [{ unix: answered.socket }]
+    } else if (byName) {
+      if (decided.host === 'localhost' || decided.host.endsWith('.localhost')) {
+        refuseClient(client, 403, `${decided.host} names the proxy's own machine`)
+        return
+      }
+      candidates = [decided.host]
     } else {
       const found = await destinations(decided.host, decided.port)
       if ('_tag' in found) {
@@ -4107,10 +4782,19 @@ export const serveTunnel = (
     }
 
     // One deadline for the whole sequence below, not one per attempt: a name
-    // with eight addresses must not get eight times the budget.
+    // with eight addresses must not get eight times the budget. It ends a
+    // proxy's handshake in progress as well.
+    const abort = new AbortController()
     const timer = setTimeout(() => {
+      abort.abort()
       if (client.data.phase === 'opening')
-        refuseClient(client, 504, `${decided.host} did not answer`)
+        refuseClient(
+          client,
+          504,
+          via === undefined
+            ? `${decided.host} did not answer`
+            : `${decided.host} did not answer through the proxy`,
+        )
     }, tunnelConnectTimeoutMs)
 
     const handlers: import('bun').SocketHandler = {
@@ -4140,45 +4824,65 @@ export const serveTunnel = (
     // host can reach — a host holding an IPv6 address but no IPv6 route is
     // given the AAAA answers first and can connect to none of them — so
     // stopping at the first failure reports a reachable destination as dead.
+    let failure: string | undefined
     for (const candidate of candidates) {
       if (client.data.phase !== 'opening') break
-      try {
-        const upstream = await (typeof candidate === 'string'
-          ? Bun.connect({ hostname: candidate, port, socket: handlers })
-          : Bun.connect({ socket: handlers, unix: candidate.unix }))
-        clearTimeout(timer)
-        if (client.data.phase !== 'opening') {
-          upstream.end()
-          return
-        }
-        if (typeof candidate === 'string') preferredFamily = addressFamily(candidate)
-        client.data.upstreamSocket = upstream
-        client.data.phase = client.data.hello === undefined ? 'piping' : 'hello'
-        client.write('HTTP/1.1 200 Connection Established\r\n\r\n')
-        audit({
-          ...(typeof candidate === 'string' ? { address: candidate } : { answered: true }),
-          event: 'tunnel-open',
-          id: client.data.id,
-          target: client.data.target,
-        })
-        // Whatever arrived after the head — a TLS hello sent without waiting
-        // for the 200, with the head or while connecting — goes first, in order.
-        const early = client.data.early
-        client.data.early = []
-        if (client.data.phase === 'hello') {
-          for (const chunk of early) readHello(client, chunk)
-          if (client.data.phase === 'hello') client.resume()
-          return
-        }
-        for (const chunk of early) {
-          client.data.bytesOut += chunk.byteLength
-          push(upstream, client.data.upstream, chunk, client)
-        }
-        if (client.data.upstream.pending.length === 0) client.resume()
-        return
-      } catch {
-        /* the next candidate, and a refusal below once none are left */
+      const dialed: Dialed =
+        typeof candidate === 'string'
+          ? await dial(candidate, port, via, handlers, abort.signal)
+          : await Bun.connect({ socket: handlers, unix: candidate.unix }).then(
+              (socket): Dialed => ({ _tag: 'Dialed', early: new Uint8Array(), socket }),
+              (): Dialed => ({ _tag: 'Failed', reason: 'refused' }),
+            )
+      if (dialed._tag === 'Failed') {
+        failure = dialed.reason
+        continue
       }
+      const upstream = dialed.socket
+      clearTimeout(timer)
+      if (client.data.phase !== 'opening') {
+        upstream.end()
+        return
+      }
+      if (typeof candidate === 'string' && !byName) preferredFamily = addressFamily(candidate)
+      client.data.upstreamSocket = upstream
+      client.data.phase = client.data.hello === undefined ? 'piping' : 'hello'
+      client.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+      audit({
+        ...(typeof candidate !== 'string'
+          ? { answered: true }
+          : byName
+            ? {}
+            : { address: candidate }),
+        event: 'tunnel-open',
+        id: client.data.id,
+        ...(via === undefined || typeof candidate !== 'string'
+          ? {}
+          : { proxy: proxyUrl(via.proxy) }),
+        target: client.data.target,
+      })
+      // What the destination sent with the proxy's answer, as a server that
+      // speaks first does, reaches the guest after the 200 and before
+      // anything else of the destination's.
+      if (dialed.early.byteLength > 0) {
+        client.data.bytesIn += dialed.early.byteLength
+        push(client, client.data.client, dialed.early, upstream)
+      }
+      // Whatever arrived after the head — a TLS hello sent without waiting
+      // for the 200, with the head or while connecting — goes first, in order.
+      const early = client.data.early
+      client.data.early = []
+      if (client.data.phase === 'hello') {
+        for (const chunk of early) readHello(client, chunk)
+        if (client.data.phase === 'hello') client.resume()
+        return
+      }
+      for (const chunk of early) {
+        client.data.bytesOut += chunk.byteLength
+        push(upstream, client.data.upstream, chunk, client)
+      }
+      if (client.data.upstream.pending.length === 0) client.resume()
+      return
     }
 
     clearTimeout(timer)
@@ -4186,9 +4890,11 @@ export const serveTunnel = (
       refuseClient(
         client,
         502,
-        typeof candidates[0] === 'string'
-          ? `${decided.host} refused a connection on every address it resolves to`
-          : `the broker's own listener for ${decided.host} refused the connection`,
+        typeof candidates[0] !== 'string'
+          ? `the broker's own listener for ${decided.host} refused the connection`
+          : via === undefined
+            ? `${decided.host} refused a connection on every address it resolves to`
+            : (failure ?? `${decided.host} could not be reached through the proxy`),
       )
     }
   }
@@ -4421,9 +5127,11 @@ const main = (): void => {
   }
 
   let grants: readonly Grant[] = []
+  let bridgePath: string | undefined
   let proxyPath: string | undefined
   let tlsPath: string | undefined
   let tunnelHosts: TunnelScope = []
+  let upstreamProxy: UpstreamProxy | undefined
   for (let at = 1; at < argv.length; at += 2) {
     const flag = argv[at]
     const value = argv[at + 1]
@@ -4438,8 +5146,17 @@ const main = (): void => {
         process.exit(78)
       }
       grants = parsed.grants
+    } else if (flag === '--bridge') {
+      bridgePath = value
     } else if (flag === '--proxy') {
       proxyPath = value
+    } else if (flag === '--upstream-proxy') {
+      const parsed = parseUpstreamProxy(value)
+      if ('message' in parsed) {
+        console.error(`broker: ${parsed.message}`)
+        process.exit(78)
+      }
+      upstreamProxy = parsed.proxy
     } else if (flag === '--tls') {
       tlsPath = value
     } else if (flag === '--tunnel') {
@@ -4453,6 +5170,12 @@ const main = (): void => {
       console.error(`broker: ${usage}`)
       process.exit(64)
     }
+  }
+  // Together or not at all: a proxy with no bridge would leave the broker's
+  // own requests going direct, and a bridge with no proxy has nowhere to go.
+  if ((upstreamProxy === undefined) !== (bridgePath === undefined || bridgePath === '')) {
+    console.error(`broker: --upstream-proxy and --bridge go together. ${usage}`)
+    process.exit(64)
   }
 
   /**
@@ -4474,6 +5197,19 @@ const main = (): void => {
   const key = credentials.get(tlsKeyCredential)
   credentials.delete(tlsCertificateCredential)
   credentials.delete(tlsKeyCredential)
+  // The proxy's password, likewise, which no grant may name.
+  const proxyPassword = credentials.get(upstreamProxyPasswordCredential)
+  credentials.delete(upstreamProxyPasswordCredential)
+  if (upstreamProxy?.user !== undefined) {
+    const problem =
+      proxyPassword === undefined
+        ? `was not loaded, and ${proxyUrl(upstreamProxy)} names a user`
+        : proxyPasswordProblem(proxyPassword)
+    if (problem !== undefined) {
+      console.error(`broker: ${upstreamProxyPasswordCredential} ${problem}`)
+      process.exit(78)
+    }
+  }
   if (tlsPath !== undefined && (cert === undefined || key === undefined)) {
     console.error(
       `broker: --tls needs ${tlsCertificateCredential} and ${tlsKeyCredential}, which were not loaded`,
@@ -4489,8 +5225,22 @@ const main = (): void => {
     process.exit(78)
   }
 
+  // First, since every listener below sends through it.
+  const via =
+    upstreamProxy === undefined
+      ? undefined
+      : {
+          password: upstreamProxy.user === undefined ? undefined : proxyPassword,
+          proxy: upstreamProxy,
+        }
+  const bridge =
+    via === undefined || bridgePath === undefined
+      ? undefined
+      : serveBridge(bridgePath, tlsNames(grants), via)
+  const send = bridge === undefined || bridgePath === undefined ? fetch : throughBridge(bridgePath)
+
   const ids = requestIds()
-  const server = serveRequests(socketPath, grants, credentials, fetch, ids)
+  const server = serveRequests(socketPath, grants, credentials, send, ids)
 
   // Before the tunnel, which hands it connections.
   const answered =
@@ -4498,7 +5248,7 @@ const main = (): void => {
       ? undefined
       : {
           names: tlsNames(grants),
-          server: serveTls(tlsPath, grants, credentials, { cert, key }, tunnelHosts, fetch, ids),
+          server: serveTls(tlsPath, grants, credentials, { cert, key }, tunnelHosts, send, ids),
           socket: tlsPath,
         }
   if (answered !== undefined) {
@@ -4506,7 +5256,7 @@ const main = (): void => {
   }
 
   if (proxyPath !== undefined && proxyPath !== '') {
-    serveTunnel(proxyPath, tunnelHosts, publicDestinations, answered)
+    serveTunnel(proxyPath, tunnelHosts, publicDestinations, answered, tunnelHelloTimeoutMs, via)
     audit({ destinations: tunnelHosts, event: 'tunnel-listening', socket: proxyPath })
   }
 
@@ -4515,6 +5265,12 @@ const main = (): void => {
     credentials: [...credentials.keys()].toSorted(),
     event: 'listening',
     grants: grants.map(grantFacts),
+    ...(upstreamProxy === undefined
+      ? {}
+      : {
+          proxy: proxyUrl(upstreamProxy),
+          ...(upstreamProxy.user === undefined ? {} : { proxyUser: upstreamProxy.user }),
+        }),
     socket: socketPath,
   })
 
@@ -4522,6 +5278,7 @@ const main = (): void => {
     process.on(signal, () => {
       void server.stop(true)
       void answered?.server.stop(true)
+      bridge?.stop(true)
       process.exit(0)
     })
   }
