@@ -74,7 +74,7 @@ Add igloo to the system flake, enable both modules, and rebuild —
 
 ```nix
 {
-  inputs.igloo.url = "github:theurgi/igloo/v0.8.1";
+  inputs.igloo.url = "github:theurgi/igloo/v0.9.0";
 
   outputs =
     { igloo, home-manager, nixpkgs, ... }:
