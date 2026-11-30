@@ -19,14 +19,17 @@ pkgs.mkShell {
   # their probes inside those units run `ipcs` and `dmesg`, which have to
   # come from the store rather than from whatever the host has. `openssl`
   # is the CLI's, which makes the broker's TLS certificate with it, as the
-  # installed package does.
+  # installed package does. `tinyproxy` and `microsocks` are the host
+  # check's: an HTTP proxy and a SOCKS5 one for the broker to go through.
   buildInputs = import ./core-packages.nix pkgs ++ [
     pkgs.bubblewrap
     pkgs.bun
+    pkgs.microsocks
     pkgs.openssh
     pkgs.openssl
     pkgs.perl
     pkgs.shellcheck
+    pkgs.tinyproxy
     pkgs.util-linux
   ];
   shellHook = ''

@@ -14,12 +14,13 @@ igloo is built for `x86_64-linux` alone. Working on it needs Nix with flakes, an
 nix develop
 ```
 
-The devshell has Bun, shellcheck, and what the tests need, and points `IGLOO_BROKER`,
-`IGLOO_LANDLOCK`, `IGLOO_STORE_VIEW`, `IGLOO_VIRTIOFSD`, `IGLOO_SSH_PROXY` and `IGLOO_BWRAP` at this
-flake's own builds. Entering it runs `bun install --frozen-lockfile` when `node_modules` is missing
-or older than `package.json`, so a `bun.lock` that disagrees with `package.json` fails there.
-Changing the lockfile is a `bun install` you run yourself. Each install runs the `prepare` script,
-which patches TypeScript and oxlint in `node_modules` with Effect's language service.
+The devshell has Bun, shellcheck, what the tests need and the two proxies the host check runs, and
+points `IGLOO_BROKER`, `IGLOO_LANDLOCK`, `IGLOO_STORE_VIEW`, `IGLOO_VIRTIOFSD`, `IGLOO_SSH_PROXY`
+and `IGLOO_BWRAP` at this flake's own builds. Entering it runs `bun install --frozen-lockfile` when
+`node_modules` is missing or older than `package.json`, so a `bun.lock` that disagrees with
+`package.json` fails there. Changing the lockfile is a `bun install` you run yourself. Each install
+runs the `prepare` script, which patches TypeScript and oxlint in `node_modules` with Effect's
+language service.
 
 Some tests start transient units under your systemd user manager. They need one running, with
 `XDG_RUNTIME_DIR` set, systemd 257 or newer, and unprivileged user namespaces.
