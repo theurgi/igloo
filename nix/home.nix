@@ -42,24 +42,37 @@ let
   # hold that source and the next garbage collection would delete what
   # the layer imports. Interpolating the path instead is shorter and
   # wrong: it copies the one file out on its own, and the module's
-  # relative imports stop resolving. So the path is kept as it is, and
-  # the store path holding it is attached as a dependency. A path
-  # outside the store is refused by an assertion below, since igloo
+  # relative imports stop resolving.
+  #
+  # So the whole store path holding the module is copied, under the name
+  # it already has, and the module is named inside the copy. For a
+  # source, such as a flake's, the copy has the same contents and name,
+  # so it is the same store path, now a dependency of the layer.
+  # `builtins.appendContext` would attach the dependency without the
+  # copy, but it requires the store path to exist already, and a Nix that
+  # serves a flake's source before copying it into the store fails there.
+  # A string that carries its context already, such as
+  # `"${self}/igloo/vm.nix"`, has its dependency and is used as it is. A
+  # path outside the store is refused by an assertion below, since igloo
   # could not read it.
   modulePath =
     module:
     let
       path = toString module;
-      holder = builtins.match "(${lib.escapeRegex builtins.storeDir}/[^/]+)(/.*)?" path;
+      parts = builtins.match "(${lib.escapeRegex builtins.storeDir}/[^-/]+-([^/]+))(/.*)?" path;
+      holder = builtins.elemAt parts 0;
+      name = builtins.elemAt parts 1;
+      rest = lib.defaultTo "" (builtins.elemAt parts 2);
     in
-    if holder == null then
+    if parts == null || builtins.hasContext path then
       path
     else
-      builtins.appendContext path {
-        ${builtins.head holder} = {
-          path = true;
-        };
-      };
+      "${
+        builtins.path {
+          path = /. + holder;
+          inherit name;
+        }
+      }${rest}";
 
   # Packages are passed as store paths, not as names for the guest's
   # nixpkgs to resolve. That is what lets a layer use anything the

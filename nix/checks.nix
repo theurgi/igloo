@@ -4,8 +4,9 @@
 # runner. Each is held to one of three outcomes: refused while
 # evaluating, refused while building, or no effect on the runner at all.
 # One more case disables the guest core, which content may do, and has to
-# leave the core gone and every pin held. And one is the user layer's: a
-# broker profile it defines once per name.
+# leave the core gone and every pin held. And two are the user layer's: a
+# broker profile it defines once per name, and a guest module imported
+# from where it sits.
 {
   guest,
   homeModule,
@@ -17,6 +18,28 @@
 }:
 let
   reference = (mkRunner testVm).drvPath;
+
+  # The home-manager module on its own, with the two home-manager options
+  # it sets declared to take anything.
+  homeConfig =
+    definitions:
+    (lib.evalModules {
+      modules = [
+        homeModule
+        {
+          options.assertions = lib.mkOption {
+            type = lib.types.anything;
+            default = [ ];
+          };
+          options.home.packages = lib.mkOption {
+            type = lib.types.anything;
+            default = [ ];
+          };
+          config._module.args.pkgs = pkgs;
+        }
+      ]
+      ++ definitions;
+    }).config;
 
   withContent = module: testVm // { contentModules = testVm.contentModules ++ [ module ]; };
 
@@ -464,25 +487,7 @@ lib.mapAttrs refusedOnEvaluation {
   # JSON, could not tell from one definition.
   profile-defined-once =
     let
-      policyOf =
-        definitions:
-        (lib.evalModules {
-          modules = [
-            homeModule
-            {
-              options.assertions = lib.mkOption {
-                type = lib.types.anything;
-                default = [ ];
-              };
-              options.home.packages = lib.mkOption {
-                type = lib.types.anything;
-                default = [ ];
-              };
-              config._module.args.pkgs = pkgs;
-            }
-          ]
-          ++ definitions;
-        }).config.programs.igloo.policy;
+      policyOf = definitions: (homeConfig definitions).programs.igloo.policy;
       definingRead = {
         programs.igloo.policy.profiles.example.allow.read."api.example.com" = [ ];
       };
@@ -499,4 +504,49 @@ lib.mapAttrs refusedOnEvaluation {
       ])
     ) "profile-defined-once: two definitions of one profile were merged";
     pkgs.runCommandLocal "igloo-check-profile-defined-once" { } "touch $out";
+
+  # A guest module is imported by the user layer from where it sits, so
+  # the layer depends on the whole store path around it and the module's
+  # relative imports resolve: `guest.nix` imports `writable-store.nix`
+  # beside it. One module is given as a path, as a flake-based
+  # configuration gives it, and one as a string that carries its context.
+  # Checked by a build, where only what the layer depends on is there to
+  # find.
+  guest-module-imports =
+    let
+      igloo =
+        builtins.head
+          (homeConfig [
+            {
+              programs.igloo = {
+                enable = true;
+                package = pkgs.writeShellScriptBin "igloo" "";
+                guest.modules = [
+                  ./guest.nix
+                  "${./.}/guest.nix"
+                ];
+              };
+            }
+          ]).home.packages;
+    in
+    pkgs.runCommandLocal "igloo-check-guest-module-imports" { inherit igloo; } ''
+      layer=$(grep -o '${builtins.storeDir}/[^/'"'"']*-igloo-user-layer' "$igloo/bin/igloo" | head -n 1)
+      modules=$(sed -n '/imports = \[/,/\]/p' "$layer/igloo.nix" | grep -o '${builtins.storeDir}/[^ ]*\.nix')
+      if [ "$(echo "$modules" | wc -l)" != 2 ]; then
+        echo "guest-module-imports: the layer imports something other than the two modules:" >&2
+        cat "$layer/igloo.nix" >&2
+        exit 1
+      fi
+      for module in $modules; do
+        if [ ! -f "$module" ]; then
+          echo "guest-module-imports: the layer imports $module without depending on it" >&2
+          exit 1
+        fi
+        if [ ! -f "$(dirname "$module")/writable-store.nix" ]; then
+          echo "guest-module-imports: $module is in the store without the writable-store.nix it imports" >&2
+          exit 1
+        fi
+      done
+      touch $out
+    '';
 }
