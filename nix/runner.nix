@@ -411,6 +411,7 @@ let
         modules = [
           microvm.nixosModules.microvm
           coreModule
+          ./user-packages.nix
         ]
         ++ lib.optional (disk != null) diskModule
         ++ lib.optional (gitBroker != null) gitBrokerModule
@@ -555,6 +556,7 @@ let
     in
     {
       inherit overridden runner;
+      inherit (guest) config;
     };
 in
 {
@@ -575,4 +577,8 @@ in
   # list `mkRunner`'s error gives, which `builtins.tryEval` cannot read.
   # The flake's checks hold each refusal to the option it names with it.
   overridden = args: (evaluate args).overridden;
+
+  # The guest's merged configuration for a set of `mkRunner`'s arguments,
+  # for the flake's checks to read what the content layers made of it.
+  guestConfig = args: (evaluate args).config;
 }

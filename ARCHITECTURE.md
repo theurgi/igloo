@@ -178,9 +178,9 @@ defines it; `flake.nix` wires them together:
 | `packages.landlock`         | `nix/packages.nix`       | `igloo-landlock`.                                                                                                                                   |
 | `packages.storeView`        | `nix/packages.nix`       | `igloo-store-view`.                                                                                                                                 |
 | `packages.testVm`           | `nix/test-vm.nix`        | A runner that is built and never booted. Building it checks the pins and the boot files.                                                            |
-| `checks`                    | `nix/checks.nix`         | The packages, and `testVm` with content modules that have to be refused, change nothing, or disable the core.                                       |
+| `checks`                    | `nix/checks.nix`         | The packages, `testVm` with content modules that have to be refused, change nothing or disable the core, and the user layer's options.              |
 | `checks.profile-*`          | `nix/profile-checks.nix` | Each profile igloo ships against the index of its service's spec in `specs/`, and three changes to them the check has to fail on.                   |
-| `lib.mkRunner`              | `nix/runner.nix`         | One VM's runner, from policy arguments and content modules.                                                                                         |
+| `lib.mkRunner`              | `nix/runner.nix`         | One VM's runner, from policy arguments and content modules, with `igloo.userPackages` (`nix/user-packages.nix`) beside the core.                    |
 | `lib.profileCheck`          | `nix/profile-check.nix`  | `igloo profile check` as a derivation, from a profile, specs fetched by hash and the groups, for a collection's CI. Never part of a launch.         |
 | `brokerProfiles`            | `nix/profiles/`          | The broker profiles igloo ships, as data, one file each; the package carries them as JSON, `IGLOO_PROFILES`.                                        |
 | `nixosModules.default`      | `nix/host.nix`           | The host side: lingering for the users who run igloo.                                                                                               |

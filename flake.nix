@@ -31,6 +31,7 @@
             system
             ;
         })
+        guestConfig
         mkRunner
         overridden
         ;
@@ -69,6 +70,7 @@
           inherit (self.nixosModules) guest;
           homeModule = self.homeModules.default;
           inherit
+            guestConfig
             lib
             mkRunner
             overridden

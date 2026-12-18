@@ -47,6 +47,21 @@ pins, with unfree packages allowed. A package from anywhere else belongs in
 `programs.igloo.guest.packages`, which can take any package your home-manager configuration can
 reach.
 
+A project can leave out one of the packages `guest.packages` gives every VM. Each is named by its
+package name, as `lib.getName` gives it, so `claude-code` for `pkgs.claude-code`, and a project's
+`igloo.nix` turns one off by that name:
+
+```nix
+{
+  igloo.userPackages.claude-code.enable = false;
+}
+```
+
+The rest of your packages and the guest core's stay. A list such as `environment.systemPackages`
+can't have one element taken out by another module, only be replaced whole, which would take every
+other module's packages with it. A name that no layer gives a package is a warning rather than an
+error, since the file may have been written beside a user layer that lists other packages.
+
 The module is evaluated on the host under confinement, because a project's configuration may be one
 somebody else wrote. The evaluation can read the module itself, the Nix store and the project's
 workspace, and nothing else on the host but igloo's own files. It can fetch only the inputs igloo

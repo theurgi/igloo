@@ -74,21 +74,33 @@ let
         }
       }${rest}";
 
+  # Each package's store paths, under the name a project turns it off by.
+  # The same path listed twice, as two modules that each add one package
+  # would list it, is one package; two paths of one name are refused below.
+  packagesByName = lib.mapAttrs (_: group: lib.unique (map toString group)) (
+    lib.groupBy lib.getName cfg.guest.packages
+  );
+
   # Packages are passed as store paths, not as names for the guest's
   # nixpkgs to resolve. That is what lets a layer use anything the
   # configuration declaring it can reach — another flake's packages, a
   # different pin, an overlay — without the layer itself having to fetch
   # anything. They are built by *this* `pkgs`, so a divergent pin can put
-  # two of something in the guest's closure.
+  # two of something in the guest's closure. Each goes under its name in
+  # `igloo.userPackages` (`nix/user-packages.nix`), where a project's
+  # module can leave it out.
   guestFile = pkgs.writeText "igloo.nix" ''
     { ... }:
     {
       imports = [
         ${lib.concatMapStringsSep "\n    " modulePath cfg.guest.modules}
       ];
-      environment.systemPackages = map builtins.storePath [
-        ${lib.concatMapStringsSep "\n    " (p: "\"${p}\"") cfg.guest.packages}
-      ];
+      ${lib.concatStringsSep "\n  " (
+        lib.mapAttrsToList (
+          name: paths:
+          "igloo.userPackages.${lib.strings.escapeNixString name}.package = builtins.storePath \"${lib.head paths}\";"
+        ) packagesByName
+      )}
     }
   '';
 
@@ -234,25 +246,50 @@ in
           passed to the guest as store paths, so anything this
           configuration can reach works — including another flake's
           packages, without the layer having to fetch them itself.
+
+          Each is named by its package name, as `lib.getName` gives it:
+          `claude-code` for `pkgs.claude-code`. A project leaves one out
+          by that name in its `igloo.nix`, with
+          `igloo.userPackages.claude-code.enable = false;`. Two packages
+          of one name are refused, since a project could not tell them
+          apart; one package listed twice is one.
         '';
       };
     };
   };
 
   config = lib.mkIf cfg.enable {
-    # Here rather than at launch, where the same path would fail as
-    # nix refusing to read a file, with nothing to say which setting
-    # named it.
-    assertions = map (module: {
-      assertion = lib.hasPrefix "${builtins.storeDir}/" (toString module);
-      message = ''
-        programs.igloo.guest.modules: ${toString module} is outside the
-        Nix store. igloo builds a VM without reading anything on the
-        host but the store, the layer files and the project's
-        workspace, so it could not import this. In a flake-based
-        configuration every path is in the store.
-      '';
-    }) cfg.guest.modules;
+    assertions =
+      # Here rather than at launch, where the same path would fail as
+      # nix refusing to read a file, with nothing to say which setting
+      # named it.
+      map (module: {
+        assertion = lib.hasPrefix "${builtins.storeDir}/" (toString module);
+        message = ''
+          programs.igloo.guest.modules: ${toString module} is outside the
+          Nix store. igloo builds a VM without reading anything on the
+          host but the store, the layer files and the project's
+          workspace, so it could not import this. In a flake-based
+          configuration every path is in the store.
+        '';
+      }) cfg.guest.modules
+      # The layer holds one package per name, so without this the others
+      # would be left out without a word.
+      ++ lib.mapAttrsToList (name: paths: {
+        assertion = lib.length paths == 1;
+        message = ''
+          programs.igloo.guest.packages: ${lib.concatStringsSep " and " paths}
+          share the name ${name}. A project leaves out a package of the user
+          layer by its name, as ${
+            lib.showOption [
+              "igloo"
+              "userPackages"
+              name
+              "enable"
+            ]
+          } = false, so a name has to be one package's. Keep one of them.
+        '';
+      }) packagesByName;
     home.packages = [ wrapped ];
   };
 }

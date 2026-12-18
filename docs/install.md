@@ -152,7 +152,10 @@ wrapped with your user layer.
 - **`guest.packages`** are packages for every VM you run. They are built with home-manager's `pkgs`
   and passed to the guest as store paths, so anything your configuration can reach works, including
   another flake's packages. A package from a different nixpkgs than igloo's can put a second copy of
-  its dependencies in the guest.
+  its dependencies in the guest. Each is named by its package name, as `lib.getName` gives it
+  (`claude-code` for `pkgs.claude-code`), which is the name a project
+  [leaves it out](configuration.md#the-projects-igloonix) by. Two different packages of one name are
+  refused; one package listed twice is one.
 
 A user layer that installs a few tools and an agent, and gives each VM more memory and CPUs:
 

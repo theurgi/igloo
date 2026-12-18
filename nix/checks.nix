@@ -4,11 +4,13 @@
 # runner. Each is held to one of three outcomes: refused while
 # evaluating, refused while building, or no effect on the runner at all.
 # One more case disables the guest core, which content may do, and has to
-# leave the core gone and every pin held. And two are the user layer's: a
-# broker profile it defines once per name, and a guest module imported
-# from where it sits.
+# leave the core gone and every pin held. And four are the user layer's: a
+# broker profile it defines once per name, a guest module imported from
+# where it sits, and its packages, each under a name a project can leave
+# it out by.
 {
   guest,
+  guestConfig,
   homeModule,
   lib,
   mkRunner,
@@ -547,6 +549,120 @@ lib.mapAttrs refusedOnEvaluation {
           exit 1
         fi
       done
+      touch $out
+    '';
+
+  # The user layer's packages under their names, as `home.nix` writes
+  # them but given as packages: the layer names each by `builtins.storePath`,
+  # which a pure evaluation refuses. And a project that leaves one out by
+  # its name. The other stays, and so do the core's; with the core
+  # disabled, the user layer's packages are still there to leave out. A
+  # name no layer gives a package is a warning naming it.
+  user-package-left-out =
+    let
+      userLayer = {
+        igloo.userPackages.jq.package = pkgs.jq;
+        igloo.userPackages.tree.package = pkgs.tree;
+      };
+      project = {
+        igloo.userPackages.jq.enable = false;
+        igloo.userPackages.igloo-check-absent.enable = false;
+      };
+      coreDisabled = {
+        disabledModules = [ guest ];
+        system.stateVersion = "24.11";
+      };
+      configOf = modules: guestConfig (testVm // { contentModules = testVm.contentModules ++ modules; });
+      installed = config: map toString config.environment.systemPackages;
+      config = configOf [
+        userLayer
+        project
+      ];
+      withoutCore = configOf [
+        userLayer
+        project
+        coreDisabled
+      ];
+    in
+    assert lib.assertMsg (
+      !lib.elem "${pkgs.jq}" (installed config)
+    ) "user-package-left-out: the project left jq out, and the guest has it";
+    assert lib.assertMsg (lib.elem "${pkgs.tree}" (
+      installed config
+    )) "user-package-left-out: the guest lacks tree, which the project did not leave out";
+    assert lib.assertMsg (lib.all (core: lib.elem "${core}" (installed config)) (
+      import ./core-packages.nix pkgs
+    )) "user-package-left-out: leaving a user layer's package out took the core's with it";
+    assert lib.assertMsg
+      (lib.elem "${pkgs.tree}" (installed withoutCore) && !lib.elem "${pkgs.jq}" (installed withoutCore))
+      "user-package-left-out: with the core disabled, the user layer's packages are not as the project left them";
+    assert lib.assertMsg (
+      map (lib.hasInfix "igloo-check-absent") (
+        lib.filter (lib.hasInfix "igloo.userPackages") config.warnings
+      ) == [ true ]
+    ) "user-package-left-out: the warnings are not one naming the one name no layer gives a package";
+    pkgs.runCommandLocal "igloo-check-user-package-left-out" { } "touch $out";
+
+  # What `home.nix` writes for its packages: each under its name, one
+  # package listed twice as one, and two packages of one name refused,
+  # naming both.
+  user-package-names =
+    let
+      named =
+        packages:
+        homeConfig [
+          {
+            programs.igloo = {
+              enable = true;
+              package = pkgs.writeShellScriptBin "igloo" "";
+              guest.packages = packages;
+            };
+          }
+        ];
+      refusals = packages: lib.filter (assertion: !assertion.assertion) (named packages).assertions;
+      otherJq = pkgs.writeShellScriptBin "jq" "";
+      clash = refusals [
+        pkgs.jq
+        otherJq
+      ];
+      # A string that names a store path cannot be searched for.
+      names = package: lib.hasInfix (builtins.unsafeDiscardStringContext "${package}");
+      igloo =
+        builtins.head
+          (named [
+            pkgs.jq
+            pkgs.tree
+            pkgs.jq
+          ]).home.packages;
+    in
+    assert lib.assertMsg (
+      refusals [
+        pkgs.jq
+        pkgs.tree
+        pkgs.jq
+      ] == [ ]
+    ) "user-package-names: one package listed twice is refused";
+    assert lib.assertMsg (
+      lib.length clash == 1
+      && names pkgs.jq (builtins.head clash).message
+      && names otherJq (builtins.head clash).message
+    ) "user-package-names: two packages named jq are not refused with a message naming both";
+    pkgs.runCommandLocal "igloo-check-user-package-names" { inherit igloo; } ''
+      layer=$(grep -o '${builtins.storeDir}/[^/'"'"']*-igloo-user-layer' "$igloo/bin/igloo" | head -n 1)
+      for expected in \
+        'igloo.userPackages."jq".package = builtins.storePath "${pkgs.jq}";' \
+        'igloo.userPackages."tree".package = builtins.storePath "${pkgs.tree}";'; do
+        if ! grep -qxF "  $expected" "$layer/igloo.nix"; then
+          echo "user-package-names: the layer does not hold $expected:" >&2
+          cat "$layer/igloo.nix" >&2
+          exit 1
+        fi
+      done
+      if [ "$(grep -c userPackages "$layer/igloo.nix")" != 2 ]; then
+        echo "user-package-names: the layer names other packages than jq and tree, once each:" >&2
+        cat "$layer/igloo.nix" >&2
+        exit 1
+      fi
       touch $out
     '';
 }
