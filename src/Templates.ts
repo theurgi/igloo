@@ -6,29 +6,54 @@ export class TemplateError extends Schema.TaggedError<TemplateError>()('Template
 }) {}
 
 /**
- * Where a new project's starting files come from: a directory laid out like a
- * project root, and the values given as `--set`. `dir` is `undefined` for a
- * user with no user layer, and may name a directory that does not exist, for
- * one whose layer declares no templates.
+ * Where a new project's starting files come from: a directory of sets of
+ * templates, each a directory laid out like a project root under its name, the
+ * set `--template` names, and the values given as `--set`. `dir` is
+ * `undefined` for a user with no user layer, and may name a directory that does
+ * not exist, for one whose layer declares no templates. Without `template`, the
+ * set is `default`, if there is one.
  */
 export interface Source {
   readonly dir: string | undefined
   readonly set: Readonly<Record<string, string>>
+  readonly template?: string
 }
 
-/** Where a user layer keeps its templates, beside its two layer files. */
+/** Where a user layer keeps its sets of templates, beside its two layer files. */
 export const dirIn = (userLayerDir: string): string => path.join(userLayerDir, 'templates')
+
+/** The set `init` writes when `--template` names none. */
+export const DEFAULT = 'default'
 
 /** A template read and filled in, with its path relative to the project root. */
 export type Entry =
   | { readonly kind: 'file'; readonly bytes: Uint8Array; readonly path: string }
   | { readonly kind: 'link'; readonly path: string; readonly target: string }
 
+/** No set chosen, with the names of the sets there were to choose from. */
+export interface None {
+  readonly kind: 'none'
+  readonly sets: ReadonlyArray<string>
+}
+
+/** No set, and none to choose from. */
+export const NONE: None = { kind: 'none', sets: [] }
+
+/** The templates `init` is to write: a set's, by its name, or none. */
+export type Plan =
+  | { readonly kind: 'set'; readonly entries: ReadonlyArray<Entry>; readonly name: string }
+  | None
+
 /** What became of one template. */
 export type Outcome =
   | { readonly kind: 'wrote'; readonly path: string }
   | { readonly kind: 'linked'; readonly path: string; readonly target: string }
   | { readonly kind: 'skipped'; readonly path: string }
+
+/** What `init` did with a plan: what became of each of a set's templates, or nothing. */
+export type Written =
+  | { readonly kind: 'set'; readonly name: string; readonly outcomes: ReadonlyArray<Outcome> }
+  | None
 
 const NAME = '[A-Za-z_][A-Za-z0-9_]*'
 const PLACEHOLDER = new RegExp(`@(${NAME})@`, 'g')
@@ -123,6 +148,26 @@ export const declared = Effect.fnUntraced(function* (source: Source) {
   return source.dir !== undefined && (yield* kindOf(source.dir)) !== 'missing'
 })
 
+/**
+ * The names of the sets in `dir`, in order: each directory in it, or link to
+ * one, as the user layer holds each set.
+ */
+const setsIn = Effect.fnUntraced(function* (dir: string) {
+  const fs = yield* FileSystem.FileSystem
+  const names = yield* fs
+    .readDirectory(dir)
+    .pipe(Effect.mapError(() => new TemplateError({ message: `cannot read ${dir}` })))
+  const sets: Array<string> = []
+  for (const name of names.toSorted()) {
+    const info = yield* Effect.result(fs.stat(path.join(dir, name)))
+    if (Result.isSuccess(info) && info.success.type === 'Directory') sets.push(name)
+  }
+  return sets
+})
+
+const listed = (sets: ReadonlyArray<string>): string =>
+  sets.length === 0 ? 'none' : sets.join(', ')
+
 type Found =
   | { readonly kind: 'file'; readonly from: string; readonly path: string }
   | { readonly kind: 'link'; readonly path: string; readonly target: string }
@@ -186,28 +231,55 @@ const refusal = (relative: string, parent: string, kind: Kind): TemplateError =>
   })
 
 /**
- * Read every template and fill it in for the project that `root` is about to
- * become, writing nothing. A project-relative path that could not be written
- * fails here, before there is a project, and so does a placeholder with no
- * value: all of them at once, each with the template that names it.
+ * Choose the set of templates, read each of them and fill it in for the project
+ * that `root` is about to become, writing nothing. A set that is not there
+ * fails here, before there is a project, and so do a project-relative path that
+ * could not be written and a placeholder with no value: all of them at once,
+ * each with the template that names it.
+ *
+ * With no `--template` and no set named `default`, the plan is none, naming
+ * the sets there are, and `--set` fails: no template would read its values.
  */
-export const plan = Effect.fnUntraced(function* (source: Source, root: string) {
+export const plan = Effect.fnUntraced(function* (
+  source: Source,
+  root: string,
+): Effect.fn.Return<Plan, TemplateError, FileSystem.FileSystem> {
   const fs = yield* FileSystem.FileSystem
+  const given = Object.keys(source.set).length > 0
   if (source.dir === undefined || !(yield* declared(source))) {
-    const given = Object.keys(source.set)
-    if (given.length === 0) return []
+    const absent =
+      source.dir === undefined
+        ? 'this igloo has no user layer. programs.igloo.templates declares them'
+        : `${source.dir} does not exist`
+    if (source.template !== undefined) {
+      return yield* new TemplateError({
+        message: `--template ${source.template}: there are no templates: ${absent}`,
+      })
+    }
+    if (!given) return NONE
     return yield* new TemplateError({
-      message: `--set gives a value to a template, and there are no templates: ${
-        source.dir === undefined
-          ? 'this igloo has no user layer. programs.igloo.templates declares them'
-          : `${source.dir} does not exist`
-      }`,
+      message: `--set gives a value to a template, and there are no templates: ${absent}`,
     })
   }
 
+  const sets = yield* setsIn(source.dir)
+  const name = source.template ?? (sets.includes(DEFAULT) ? DEFAULT : undefined)
+  if (name === undefined) {
+    if (!given) return { kind: 'none', sets }
+    return yield* new TemplateError({
+      message: `--set gives a value to a template, and no set of templates was chosen: none is named ${DEFAULT}. Choose one with --template: ${listed(sets)}`,
+    })
+  }
+  if (!sets.includes(name)) {
+    return yield* new TemplateError({
+      message: `--template ${name}: no set of templates has that name. programs.igloo.templates declares ${listed(sets)}`,
+    })
+  }
+
+  const chosen = path.join(source.dir, name)
   const dir = yield* fs
-    .realPath(source.dir)
-    .pipe(Effect.mapError(() => new TemplateError({ message: `cannot resolve ${source.dir}` })))
+    .realPath(chosen)
+    .pipe(Effect.mapError(() => new TemplateError({ message: `cannot resolve ${chosen}` })))
   const values = new Map([
     ...Object.entries(source.set),
     ['at', '@'],
@@ -232,7 +304,9 @@ export const plan = Effect.fnUntraced(function* (source: Source, root: string) {
       .pipe(Effect.mapError(() => new TemplateError({ message: `cannot read ${found.from}` })))
     const filled = fillIn(raw, values)
     if (filled.missing.length > 0) {
-      unfilled.push(`  ${found.path}: ${filled.missing.map(name => `@${name}@`).join(', ')}`)
+      unfilled.push(
+        `  ${found.path}: ${filled.missing.map(placeholder => `@${placeholder}@`).join(', ')}`,
+      )
     }
     entries.push({ kind: 'file', bytes: filled.bytes, path: found.path })
   }
@@ -242,7 +316,7 @@ export const plan = Effect.fnUntraced(function* (source: Source, root: string) {
       message: `nothing was created, because a template names a value that was not given:\n${unfilled.join('\n')}\nGive each as --set name=value. A literal @ is written @at@.`,
     })
   }
-  return entries
+  return { kind: 'set', entries, name }
 })
 
 /**
@@ -251,10 +325,14 @@ export const plan = Effect.fnUntraced(function* (source: Source, root: string) {
  * is created with mode 0644, less what the umask takes, whatever its
  * template's, which in the store is read-only.
  */
-export const write = Effect.fnUntraced(function* (root: string, entries: ReadonlyArray<Entry>) {
+export const write = Effect.fnUntraced(function* (
+  root: string,
+  planned: Plan,
+): Effect.fn.Return<Written, TemplateError, FileSystem.FileSystem> {
+  if (planned.kind === 'none') return planned
   const fs = yield* FileSystem.FileSystem
   const outcomes: Array<Outcome> = []
-  for (const entry of entries) {
+  for (const entry of planned.entries) {
     const target = path.join(root, entry.path)
     const cannot = () => new TemplateError({ message: `cannot write ${target}` })
     // One level at a time and no link followed, where a recursive make would
@@ -277,16 +355,24 @@ export const write = Effect.fnUntraced(function* (root: string, entries: Readonl
       outcomes.push({ kind: 'wrote', path: entry.path })
     }
   }
-  return outcomes
+  return { kind: 'set', name: planned.name, outcomes }
 })
 
-/** What `init` prints about its templates, a line each, or nothing for none. */
-export const report = (outcomes: ReadonlyArray<Outcome>): string => {
-  if (outcomes.length === 0) return ''
-  const lines = outcomes.map(outcome => {
+/**
+ * What `init` prints about its templates: a line each under the name of their
+ * set, the sets there are when it chose none of them, or nothing.
+ */
+export const report = (written: Written): string => {
+  if (written.kind === 'none') {
+    return written.sets.length === 0
+      ? ''
+      : `igloo: no template was written, since no set of them is named ${DEFAULT}. Choose one with --template: ${listed(written.sets)}\n`
+  }
+  if (written.outcomes.length === 0) return ''
+  const lines = written.outcomes.map(outcome => {
     if (outcome.kind === 'wrote') return `  wrote    ${outcome.path}`
     if (outcome.kind === 'linked') return `  linked   ${outcome.path} -> ${outcome.target}`
     return `  skipped  ${outcome.path} (exists)`
   })
-  return `templates\n${lines.join('\n')}\n`
+  return `templates (${written.name})\n${lines.join('\n')}\n`
 }

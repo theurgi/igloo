@@ -108,29 +108,33 @@ Some things do not work inside the guest:
 Every command except `init` acts on the project found from the current directory. `--cid` applies to
 all of them, and is described [below](#--cid).
 
-### `igloo init [dir] [--set name=value]…`
+### `igloo init [dir] [--template name] [--set name=value]…`
 
 Create the project skeleton in `dir`, or in the current directory if `dir` is omitted. `dir` is
 created if it does not exist. `init` is idempotent: an existing marker is left alone. It prints the
 project's label, root and CID, and the paths of the two layer files. If the project is somewhere
 other than the current directory, it prints the `cd` that reaches it.
 
-When it creates a project, `init` also writes your [templates](configuration.md#templates) into it,
-and prints a line for each:
+When it creates a project, `init` also writes a set of your [templates](configuration.md#templates)
+into it, and prints a line for each:
 
 ```
 $ igloo init ~/projects/atlas --set language=en-GB
 igloo: atlas initialised at /home/you/projects/atlas (cid 1125672963)
-templates
+templates (default)
   wrote    .vscode/settings.json
   wrote    igloo-policy.nix
   linked   workspace/AGENTS.md -> CLAUDE.md
   skipped  workspace/CLAUDE.md (exists)
 ```
 
+`--template name` chooses the set. Without it, `init` writes the set named `default`, or none if
+there is no such set, and then names the sets there are. A name no set has fails `init`, and then
+nothing is created, not even `dir`.
+
 `--set name=value` gives a template the value it spells `@name@`, and is repeated for more than one.
-A template that names a value `init` was not given fails it, and then nothing is created, not even
-`dir`. In a directory that is already a project `init` writes no template.
+A template that names a value `init` was not given fails it, and then nothing is created. In a
+directory that is already a project `init` writes no template.
 
 ### `igloo up`
 

@@ -104,23 +104,26 @@ let
     }
   '';
 
-  # A path is copied into the store under a name of its own: under its
+  # Each set of templates, by the name `igloo init --template` chooses it
+  # by. A path is copied into the store under a name of its own: under its
   # basename, a directory such as `.templates` would be refused, since no
   # store path begins with a dot. Anything else is a derivation or a store
   # path already.
-  templates =
-    if builtins.isPath cfg.templates then
+  templateSets = lib.mapAttrs (
+    _: dir:
+    if builtins.isPath dir then
       builtins.path {
-        path = cfg.templates;
+        path = dir;
         name = "igloo-templates";
       }
     else
-      cfg.templates;
+      dir
+  ) cfg.templates;
 
   # The same two names a project's layer uses, in one directory, so a
   # layer reads the same whichever of the two it is. The templates are
-  # the user layer's alone: a project is not there yet when they are
-  # written.
+  # the user layer's alone, a directory per set under `templates/`: a
+  # project is not there yet when they are written.
   layer = pkgs.linkFarm "igloo-user-layer" (
     [
       {
@@ -132,10 +135,10 @@ let
         path = policyFile;
       }
     ]
-    ++ lib.optional (cfg.templates != null) {
-      name = "templates";
-      path = templates;
-    }
+    ++ lib.mapAttrsToList (name: dir: {
+      name = "templates/${name}";
+      path = dir;
+    }) templateSets
   );
 
   # A wrapper around the package's own wrapper, which already sets
@@ -199,20 +202,36 @@ in
     };
 
     templates = lib.mkOption {
-      type = lib.types.nullOr lib.types.path;
-      default = null;
-      example = lib.literalExpression "./igloo/templates";
+      # Coerced rather than either of two types, so that a lone directory
+      # in one module and sets by name in another merge into one set of
+      # sets, the directory among them as `default`.
+      type = lib.types.coercedTo lib.types.path (dir: { default = dir; }) (
+        lib.types.attrsOf lib.types.path
+      );
+      default = { };
+      example = lib.literalExpression ''
+        {
+          default = ./igloo/templates/base;
+          rust = ./igloo/templates/rust;
+        }
+      '';
       description = ''
-        A directory of files every new project starts with, laid out
-        like a project's root: `.vscode/settings.json` in it becomes
-        `.vscode/settings.json` in the project, and
+        Sets of files a new project starts with, each by name and each a
+        directory laid out like a project's root: `.vscode/settings.json`
+        in it becomes `.vscode/settings.json` in the project, and
         `workspace/CLAUDE.md` becomes `workspace/CLAUDE.md`. A link in
-        it is made as a link. `igloo init` writes them when it creates
-        a project, filling in `@project_root@`, `@project_name@` and
-        each `@name@` given as `--set name=value`, and never again:
-        from then on a file is the project's. A path, or a derivation
-        that builds the directory, for a value this configuration
-        knows, such as a package's path.
+        it is made as a link. `igloo init --template <name>` writes the
+        set of that name when it creates a project, and `igloo init`
+        alone the set named `default`, if there is one. It fills in
+        `@project_root@`, `@project_name@` and each `@name@` given as
+        `--set name=value`, and never writes them again: from then on a
+        file is the project's.
+
+        A lone directory is the set named `default`. Each is a path, or
+        a derivation that builds the directory, for a value this
+        configuration knows, such as a package's path. A name is made of
+        letters, digits, `_`, `.` and `-`, and starts with a letter, a
+        digit or `_`.
       '';
     };
 
@@ -289,7 +308,19 @@ in
             ]
           } = false, so a name has to be one package's. Keep one of them.
         '';
-      }) packagesByName;
+      }) packagesByName
+      # A set's name is a directory in the layer and the argument to
+      # `--template`, so one holding a `/` would be somewhere else in the
+      # layer, and one starting with `-` would read as a flag.
+      ++ map (name: {
+        assertion = builtins.match "[A-Za-z0-9_][A-Za-z0-9_.-]*" name != null;
+        message = ''
+          programs.igloo.templates: ${builtins.toJSON name} is not a set's
+          name. A name is made of letters, digits, _, . and -, and starts
+          with a letter, a digit or _, so that `igloo init --template`
+          can take it and the layer can hold it as a directory.
+        '';
+      }) (lib.attrNames cfg.templates);
     home.packages = [ wrapped ];
   };
 }

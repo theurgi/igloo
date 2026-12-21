@@ -259,15 +259,16 @@ const NO_TEMPLATES: Templates.Source = { dir: undefined, set: {} }
 
 /**
  * Create the project skeleton, and for a project this creates, its starting
- * files from `templates`. Idempotent: an existing marker is left alone, but a
- * missing `.gitignore` is backfilled so a project made by an older version
- * picks it up. Refused where `find` would refuse the result.
+ * files from a set of `templates`. Idempotent: an existing marker is left
+ * alone, but a missing `.gitignore` is backfilled so a project made by an older
+ * version picks it up. Refused where `find` would refuse the result.
  *
  * Templates are for a directory that was not a project. Its VM has never run,
- * so nothing a template is written beside was put there by a guest. They are
- * read and filled in before anything is created, so one that cannot be filled
- * in leaves `dir` as it was, and written after the skeleton, so a skeleton
- * that fails leaves none.
+ * so nothing a template is written beside was put there by a guest. The set is
+ * chosen and its templates read and filled in before anything is created, so a
+ * set that is not there, or a template that cannot be filled in, leaves `dir`
+ * as it was. They are written after the skeleton, so a skeleton that fails
+ * leaves none.
  *
  * `.igloo/.gitignore` is `*` because none of this belongs in the project's own
  * history — it is a keypair, a gc-root, logs, and a home directory an agent
@@ -283,7 +284,7 @@ export const init = Effect.fnUntraced(function* (
   const project = forRoot(root)
   const markerPath = path.join(root, MARKER)
   const created = !(yield* fs.exists(markerPath).pipe(Effect.orElseSucceed(() => false)))
-  const planned = created ? yield* Templates.plan(templates, root) : []
+  const planned = created ? yield* Templates.plan(templates, root) : Templates.NONE
 
   const make = (target: string) =>
     fs

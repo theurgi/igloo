@@ -4,10 +4,10 @@
 # runner. Each is held to one of three outcomes: refused while
 # evaluating, refused while building, or no effect on the runner at all.
 # One more case disables the guest core, which content may do, and has to
-# leave the core gone and every pin held. And four are the user layer's: a
+# leave the core gone and every pin held. And five are the user layer's: a
 # broker profile it defines once per name, a guest module imported from
-# where it sits, and its packages, each under a name a project can leave
-# it out by.
+# where it sits, its packages, each under a name a project can leave it
+# out by, and its templates, a directory per set.
 {
   guest,
   guestConfig,
@@ -665,4 +665,102 @@ lib.mapAttrs refusedOnEvaluation {
       fi
       touch $out
     '';
+
+  # The user layer's templates, a directory per set under `templates/`. A
+  # lone path is the set named `default`, an attribute set is a set per
+  # name, and the two merge across modules. Any directory serves as a set,
+  # here `profiles/`. A name that would be somewhere else in the layer, or
+  # read as a flag, is refused.
+  user-layer-templates =
+    let
+      layerOf =
+        definitions:
+        builtins.head
+          (homeConfig (
+            [
+              {
+                programs.igloo = {
+                  enable = true;
+                  package = pkgs.writeShellScriptBin "igloo" "";
+                };
+              }
+            ]
+            ++ definitions
+          )).home.packages;
+      rust = pkgs.writeTextDir "workspace/Cargo.toml" "";
+      refused =
+        name:
+        lib.any (assertion: !assertion.assertion)
+          (homeConfig [
+            {
+              programs.igloo = {
+                enable = true;
+                templates.${name} = rust;
+              };
+            }
+          ]).assertions;
+    in
+    assert lib.assertMsg (lib.all refused [
+      "../escape"
+      "a/b"
+      "-x"
+      ".hidden"
+      ""
+    ]) "user-layer-templates: a set's name that is no directory's in the layer is accepted";
+    assert lib.assertMsg (
+      !lib.any refused [
+        "default"
+        "no-agents"
+        "python3.12"
+        "_scratch"
+      ]
+    ) "user-layer-templates: a set's name made of letters, digits, _, . and - is refused";
+    pkgs.runCommandLocal "igloo-check-user-layer-templates"
+      {
+        fromPath = layerOf [ { programs.igloo.templates = ./profiles; } ];
+        fromSet = layerOf [
+          {
+            programs.igloo.templates = {
+              default = ./profiles;
+              inherit rust;
+            };
+          }
+        ];
+        merged = layerOf [
+          { programs.igloo.templates = ./profiles; }
+          { programs.igloo.templates.rust = rust; }
+        ];
+        none = layerOf [ ];
+      }
+      ''
+        layer() {
+          grep -o '${builtins.storeDir}/[^/'"'"']*-igloo-user-layer' "$1/bin/igloo" | head -n 1
+        }
+        expect() {
+          sets="$(layer "$2")/templates"
+          found=""
+          if [ -e "$sets" ]; then found=$(ls "$sets" | tr '\n' ' '); fi
+          if [ "$found" != "$3" ]; then
+            echo "user-layer-templates: $1 holds the sets '$found', not '$3'" >&2
+            exit 1
+          fi
+        }
+        expect "a lone path" "$fromPath" "default "
+        expect "an attribute set" "$fromSet" "default rust "
+        expect "a path and a set merged" "$merged" "default rust "
+        expect "no templates" "$none" ""
+        for igloo in "$fromPath" "$fromSet" "$merged"; do
+          if [ ! -f "$(layer "$igloo")/templates/default/default.nix" ]; then
+            echo "user-layer-templates: the set named default is not the directory given" >&2
+            exit 1
+          fi
+        done
+        for igloo in "$fromSet" "$merged"; do
+          if [ ! -f "$(layer "$igloo")/templates/rust/workspace/Cargo.toml" ]; then
+            echo "user-layer-templates: the set named rust is not the directory given" >&2
+            exit 1
+          fi
+        done
+        touch $out
+      '';
 }

@@ -356,18 +356,33 @@ schemes and what each one changes.
 ## Templates
 
 Templates are the files each of your projects starts with: editor settings, a starter
-`igloo-policy.nix`, the instructions your agents read. You declare them once, as a directory, and
-`igloo init` writes them into every project it creates:
+`igloo-policy.nix`, the instructions your agents read. You declare them in named sets, a directory
+each, and `igloo init` writes one set into each project it creates:
+
+```nix
+programs.igloo.templates = {
+  default = ./igloo/templates/base;
+  rust = ./igloo/templates/rust;
+  no-agents = ./igloo/templates/no-agents;
+};
+```
+
+`igloo init --template rust` writes the set named `rust`, and `igloo init` alone writes the one
+named `default`. With no set named `default`, `init` alone writes none and names the sets there are.
+A name no set has fails `init` before it creates anything, naming the sets, and so does `--template`
+when you declare no templates. A set's name is made of letters, digits, `_`, `.` and `-`, and starts
+with a letter, a digit or `_`.
+
+A lone directory is the set named `default`, so this declares one set:
 
 ```nix
 programs.igloo.templates = ./igloo/templates;
 ```
 
-The directory is laid out like a project's root, so each file's path in it is its path in the
-project:
+Each set is laid out like a project's root, so each file's path in it is its path in the project:
 
 ```
-igloo/templates/
+igloo/templates/base/
 ├── .vscode/
 │   └── settings.json
 ├── igloo-policy.nix
@@ -375,6 +390,20 @@ igloo/templates/
     ├── CLAUDE.md
     └── AGENTS.md -> CLAUDE.md
 ```
+
+So a set can carry the project's two layer files, and each kind of project can start from a
+configuration of its own. The `no-agents` set above might hold an `igloo.nix` that
+[leaves out](#the-projects-igloonix) an agent your user layer gives every VM:
+
+```nix
+# igloo/templates/no-agents/igloo.nix
+{
+  igloo.userPackages.claude-code.enable = false;
+}
+```
+
+`init` writes one set, so a file several sets need is in each of them, or is copied into each when
+you build them, as the example under [Values](#values) builds one.
 
 A template is written once. From then on the file is the project's, to edit or delete, and a later
 change to the template reaches new projects only.
@@ -384,7 +413,7 @@ change to the template reaches new projects only.
 A template can leave a value to be filled in, written as a name between two `@`:
 
 ```jsonc
-// igloo/templates/.vscode/settings.json
+// igloo/templates/base/.vscode/settings.json
 {
   "window.title": "@project_name@",
   "terminal.integrated.cwd": "@project_root@/workspace",
@@ -402,7 +431,7 @@ A template can leave a value to be filled in, written as a name between two `@`:
 ```
 $ igloo init ~/projects/atlas --set language=en-GB
 igloo: atlas initialised at /home/you/projects/atlas (cid 1125672963)
-templates
+templates (default)
   wrote    .vscode/settings.json
   wrote    igloo-policy.nix
   linked   workspace/AGENTS.md -> CLAUDE.md
@@ -414,9 +443,9 @@ two `@` is left as it is, an email address and `@scope/package@1.2.3` included. 
 that shape and is not meant as a placeholder, such as the handle `@you@example.com`, is written
 `@at@you@at@example.com`.
 
-Every template is filled in before anything is created. One that names a value `init` was not given
-fails it, with the template and the name, and then nothing is created, the project's directory
-included.
+Every template of the set is filled in before anything is created. One that names a value `init` was
+not given fails it, with the template and the name, and then nothing is created, the project's
+directory included. A value given with `--set` when `init` writes no set fails it too.
 
 A value your configuration knows, such as a package's store path, needs no placeholder left for
 `init`. Build the directory with it already in place, here for a `settings.json` holding
@@ -425,8 +454,8 @@ A value your configuration knows, such as a package's store path, needs no place
 ```nix
 { lib, pkgs, ... }:
 {
-  programs.igloo.templates = pkgs.runCommand "igloo-templates" { } ''
-    cp -r ${./igloo/templates} $out
+  programs.igloo.templates.default = pkgs.runCommand "igloo-templates" { } ''
+    cp -r ${./igloo/templates/base} $out
     chmod -R u+w $out
     substituteInPlace $out/.vscode/settings.json \
       --replace-fail '@nixfmt@' '${lib.getExe pkgs.nixfmt}'

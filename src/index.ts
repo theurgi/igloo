@@ -375,9 +375,16 @@ const set = Flag.String('set').pipe(
   Flag.atLeast(0),
 )
 
+const template = Flag.String('template').pipe(
+  Flag.withDescription(
+    'The set of templates to write into a new project, by its name in programs.igloo.templates; without it, default',
+  ),
+  Flag.optional,
+)
+
 const init = Command.make(
   'init',
-  { dir, set },
+  { dir, set, template },
   Effect.fn(function* (config) {
     const fs = yield* FileSystem.FileSystem
     // Resolved, because the project's root is: comparing one against a raw
@@ -387,6 +394,7 @@ const init = Command.make(
     const source: Templates.Source = {
       dir: userLayerDir === undefined ? undefined : Templates.dirIn(userLayerDir),
       set: yield* Effect.fromResult(Templates.parseSet(config.set)),
+      ...(Option.isSome(config.template) ? { template: config.template.value } : {}),
     }
     const { created, project, templates } = yield* Project.init(
       Option.getOrElse(config.dir, () => process.cwd()),
@@ -395,7 +403,10 @@ const init = Command.make(
     // Said rather than left to be noticed: `init` again is how someone would
     // ask an older project for the templates, and it gives it none.
     const kept =
-      !created && (config.set.length > 0 || (yield* Templates.declared(source)))
+      !created &&
+      (config.set.length > 0 ||
+        Option.isSome(config.template) ||
+        (yield* Templates.declared(source)))
         ? `igloo: it was already a project, so no template was written\n`
         : ''
     const files = Config.projectLayer(project.root)
@@ -423,7 +434,7 @@ const init = Command.make(
   }),
 ).pipe(
   Command.withDescription(
-    'Create the project skeleton — marker, .igloo/, workspace/ — and a new project’s files from your templates',
+    'Create the project skeleton — marker, .igloo/, workspace/ — and a new project’s files from a set of your templates',
   ),
 )
 

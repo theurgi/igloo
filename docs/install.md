@@ -130,7 +130,7 @@ wrapped with your user layer.
 | `programs.igloo.enable`         | boolean          | `false`                            |
 | `programs.igloo.package`        | package          | `igloo.packages.${system}.default` |
 | `programs.igloo.policy`         | attribute set    | `{ }`                              |
-| `programs.igloo.templates`      | path, or null    | `null`                             |
+| `programs.igloo.templates`      | paths by name    | `{ }`                              |
 | `programs.igloo.guest.modules`  | list of paths    | `[ ]`                              |
 | `programs.igloo.guest.packages` | list of packages | `[ ]`                              |
 
@@ -142,9 +142,10 @@ wrapped with your user layer.
   layer it belongs in. Every key is described in [Configuration](configuration.md#policy-settings).
   The value is serialised to JSON, so write paths as strings: a path literal such as `./token` is
   copied into the world-readable Nix store.
-- **`templates`** is a directory of files that `igloo init` writes into each new project, laid out
-  like a project's root. It is a path, or a derivation that builds the directory.
-  [Templates](configuration.md#templates) describes what goes in it.
+- **`templates`** are sets of files, each by name, of which `igloo init` writes one into each new
+  project: the set `--template` names, or the one named `default`. Each is a directory laid out like
+  a project's root, as a path, or a derivation that builds the directory, and a lone one is the set
+  named `default`. [Templates](configuration.md#templates) describes what goes in them.
 - **`guest.modules`** are NixOS modules for every VM you run, as paths. They are evaluated later,
   when a VM is built, against igloo's own nixpkgs rather than home-manager's. Each must be inside
   the Nix store — in a flake-based configuration every path is — and home-manager refuses the

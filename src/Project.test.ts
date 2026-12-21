@@ -7,6 +7,7 @@ import * as path from 'node:path'
 import * as Cid from './Cid.ts'
 import * as Evaluation from './Evaluation.ts'
 import * as Project from './Project.ts'
+import * as Templates from './Templates.ts'
 
 const provided = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Scope.Scope>) =>
   effect.pipe(Effect.scoped, Effect.provide(BunServices.layer))
@@ -355,7 +356,10 @@ describe('Project.init and find', () => {
     const failure = <A>(result: Result.Result<A, { readonly message: string }>) =>
       Result.isFailure(result) ? result.failure.message : ''
 
-    /** A templates directory holding `files`, and a directory to make projects in. */
+    /**
+     * A templates directory holding `files`, each by its path under it, which
+     * begins with the name of its set, and a directory to make projects in.
+     */
     const declared = Effect.fnUntraced(function* (files: Readonly<Record<string, string>>) {
       const fs = yield* FileSystem.FileSystem
       const tmp = yield* fs.realPath(yield* fs.makeTempDirectoryScoped())
@@ -372,10 +376,10 @@ describe('Project.init and find', () => {
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem
           const { dir, projects } = yield* declared({
-            '.vscode/settings.json': '{ "fmt": "@oxfmt@", "title": "@project_name@" }\n',
-            'workspace/CLAUDE.md': '# @project_name@, at @project_root@\n',
+            'default/.vscode/settings.json': '{ "fmt": "@oxfmt@", "title": "@project_name@" }\n',
+            'default/workspace/CLAUDE.md': '# @project_name@, at @project_root@\n',
           })
-          yield* fs.symlink('CLAUDE.md', path.join(dir, 'workspace/AGENTS.md'))
+          yield* fs.symlink('CLAUDE.md', path.join(dir, 'default/workspace/AGENTS.md'))
           // Reached through a link, so the root a template is given is the
           // canonical one and not the path `init` was called with.
           yield* fs.makeDirectory(projects)
@@ -387,11 +391,15 @@ describe('Project.init and find', () => {
           })
           assert.isTrue(created)
           assert.strictEqual(project.root, path.join(projects, 'atlas'))
-          assert.deepStrictEqual(templates, [
-            { kind: 'wrote', path: '.vscode/settings.json' },
-            { kind: 'linked', path: 'workspace/AGENTS.md', target: 'CLAUDE.md' },
-            { kind: 'wrote', path: 'workspace/CLAUDE.md' },
-          ])
+          assert.deepStrictEqual(templates, {
+            kind: 'set',
+            name: 'default',
+            outcomes: [
+              { kind: 'wrote', path: '.vscode/settings.json' },
+              { kind: 'linked', path: 'workspace/AGENTS.md', target: 'CLAUDE.md' },
+              { kind: 'wrote', path: 'workspace/CLAUDE.md' },
+            ],
+          })
           assert.strictEqual(
             yield* fs.readFileString(path.join(project.root, '.vscode/settings.json')),
             '{ "fmt": "node_modules/.bin/oxfmt", "title": "atlas" }\n',
@@ -414,8 +422,8 @@ describe('Project.init and find', () => {
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem
           const { dir, projects } = yield* declared({
-            '.vscode/settings.json': '{ "fmt": "@oxfmt@" }\n',
-            'README.md': 'filled in with nothing\n',
+            'default/.vscode/settings.json': '{ "fmt": "@oxfmt@" }\n',
+            'default/README.md': 'filled in with nothing\n',
           })
           const absent = path.join(projects, 'atlas')
           const held = path.join(projects, 'blog')
@@ -439,7 +447,7 @@ describe('Project.init and find', () => {
       provided(
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem
-          const { dir, projects } = yield* declared({ '.vscode/settings.json': '{ }\n' })
+          const { dir, projects } = yield* declared({ 'default/.vscode/settings.json': '{ }\n' })
           const root = path.join(projects, 'atlas')
           const elsewhere = path.join(projects, 'elsewhere')
           yield* fs.makeDirectory(root, { recursive: true })
@@ -460,7 +468,7 @@ describe('Project.init and find', () => {
       provided(
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem
-          const { dir, projects } = yield* declared({ 'README.md': 'read me\n' })
+          const { dir, projects } = yield* declared({ 'default/README.md': 'read me\n' })
           const root = path.join(projects, 'atlas')
           const code = path.join(projects, 'code')
           yield* fs.makeDirectory(root, { recursive: true })
@@ -481,8 +489,8 @@ describe('Project.init and find', () => {
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem
           const { dir, projects } = yield* declared({
-            'README.md': 'from the template\n',
-            'workspace/CLAUDE.md': 'from the template\n',
+            'default/README.md': 'from the template\n',
+            'default/workspace/CLAUDE.md': 'from the template\n',
           })
           const root = path.join(projects, 'atlas')
           yield* fs.makeDirectory(path.join(root, 'workspace'), { recursive: true })
@@ -490,10 +498,14 @@ describe('Project.init and find', () => {
           yield* fs.symlink('nowhere', path.join(root, 'workspace/CLAUDE.md'))
 
           const { templates } = yield* Project.init(root, { dir, set: {} })
-          assert.deepStrictEqual(templates, [
-            { kind: 'skipped', path: 'README.md' },
-            { kind: 'skipped', path: 'workspace/CLAUDE.md' },
-          ])
+          assert.deepStrictEqual(templates, {
+            kind: 'set',
+            name: 'default',
+            outcomes: [
+              { kind: 'skipped', path: 'README.md' },
+              { kind: 'skipped', path: 'workspace/CLAUDE.md' },
+            ],
+          })
           assert.strictEqual(yield* fs.readFileString(path.join(root, 'README.md')), 'mine\n')
           assert.strictEqual(yield* fs.readLink(path.join(root, 'workspace/CLAUDE.md')), 'nowhere')
         }),
@@ -506,14 +518,14 @@ describe('Project.init and find', () => {
           const fs = yield* FileSystem.FileSystem
           // One that could not be filled in, which an existing project never
           // finds out: its templates are not read.
-          const { dir, projects } = yield* declared({ 'README.md': '@owner@\n' })
+          const { dir, projects } = yield* declared({ 'default/README.md': '@owner@\n' })
           const root = path.join(projects, 'atlas')
           const { project } = yield* Project.init(root)
           yield* fs.remove(path.join(project.iglooDir, '.gitignore'))
 
           const again = yield* Project.init(root, { dir, set: {} })
           assert.isFalse(again.created)
-          assert.deepStrictEqual(again.templates, [])
+          assert.deepStrictEqual(again.templates, Templates.NONE)
           assert.isFalse(yield* fs.exists(path.join(root, 'README.md')))
           assert.isTrue(yield* fs.exists(path.join(project.iglooDir, '.gitignore')))
         }),
@@ -529,11 +541,98 @@ describe('Project.init and find', () => {
 
           const { created, templates } = yield* Project.init(root, { dir, set: {} })
           assert.isTrue(created)
-          assert.deepStrictEqual(templates, [])
+          assert.deepStrictEqual(templates, Templates.NONE)
           assert.deepStrictEqual((yield* fs.readDirectory(root)).toSorted(), [
             '.igloo',
             'workspace',
           ])
+        }),
+      ),
+    )
+
+    it.effect('writes the set --template names, and default without it', () =>
+      provided(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const { dir, projects } = yield* declared({
+            'default/README.md': 'default\n',
+            'rust/README.md': 'rust\n',
+            'rust/workspace/Cargo.toml': '[package]\nname = "@project_name@"\n',
+          })
+          const rust = path.join(projects, 'atlas')
+          const plain = path.join(projects, 'blog')
+
+          const written = yield* Project.init(rust, { dir, set: {}, template: 'rust' })
+          assert.deepStrictEqual(written.templates, {
+            kind: 'set',
+            name: 'rust',
+            outcomes: [
+              { kind: 'wrote', path: 'README.md' },
+              { kind: 'wrote', path: 'workspace/Cargo.toml' },
+            ],
+          })
+          assert.strictEqual(yield* fs.readFileString(path.join(rust, 'README.md')), 'rust\n')
+          assert.strictEqual(
+            yield* fs.readFileString(path.join(rust, 'workspace/Cargo.toml')),
+            '[package]\nname = "atlas"\n',
+          )
+
+          const { templates } = yield* Project.init(plain, { dir, set: {} })
+          assert.deepStrictEqual(templates, {
+            kind: 'set',
+            name: 'default',
+            outcomes: [{ kind: 'wrote', path: 'README.md' }],
+          })
+          assert.strictEqual(yield* fs.readFileString(path.join(plain, 'README.md')), 'default\n')
+        }),
+      ),
+    )
+
+    it.effect('writes none where no set is default and none is named, and names the sets', () =>
+      provided(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const { dir, projects } = yield* declared({
+            'no-agents/igloo.nix': '{ }\n',
+            'rust/README.md': 'rust\n',
+          })
+          const root = path.join(projects, 'atlas')
+
+          const { created, templates } = yield* Project.init(root, { dir, set: {} })
+          assert.isTrue(created)
+          assert.deepStrictEqual(templates, { kind: 'none', sets: ['no-agents', 'rust'] })
+          assert.deepStrictEqual((yield* fs.readDirectory(root)).toSorted(), [
+            '.igloo',
+            'workspace',
+          ])
+        }),
+      ),
+    )
+
+    it.effect('creates nothing for a --template no set has, and names the sets', () =>
+      provided(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const { dir, projects } = yield* declared({
+            'default/README.md': 'default\n',
+            'rust/README.md': 'rust\n',
+          })
+          const absent = path.join(projects, 'atlas')
+          const held = path.join(projects, 'blog')
+          yield* fs.makeDirectory(held, { recursive: true })
+          yield* fs.writeFileString(path.join(held, 'notes.md'), 'mine\n')
+
+          for (const root of [absent, held]) {
+            assert.include(
+              failure(
+                yield* Project.init(root, { dir, set: {}, template: 'python' }).pipe(Effect.result),
+              ),
+              '--template python: no set of templates has that name. programs.igloo.templates declares default, rust',
+            )
+          }
+          assert.isFalse(yield* fs.exists(absent))
+          assert.deepStrictEqual(yield* fs.readDirectory(held), ['notes.md'])
+          assert.deepStrictEqual(yield* fs.readDirectory(projects), ['blog'])
         }),
       ),
     )
