@@ -946,21 +946,22 @@ A project that brokers an Anthropic key uses it for all its Anthropic traffic: t
 
 An agent's upstream needs no `tunnel` entry, even under `restricted`. The broker reaches it itself.
 
-Each refusal is recorded in the broker's log, with its reason:
+Each refusal is recorded in the broker's log, with its reason.
+[`igloo log`](getting-started.md#igloo-log) shows it, on the host:
 
 ```sh
-tail -f .igloo/logs/latest/broker.log
+igloo log --refused --follow
 ```
 
-The log is in the boot record of the launch that started the broker, which is usually `latest`. It
-has one JSON line per event: `listening` as the broker starts, with the credentials it holds by name
-and its grants, a profile grant's sets and hosts among them, and `tunnel-listening` with the
-tunnel's destinations; `allow` with the credential if there is one, and the profile, the set and the
-rule that allowed it, and the repository for a rule naming one, or for a model server the server;
-`deny` with the reason and status, and what the request asked for when the reason names it;
-`response` with the status, bytes and time taken; `error` when the upstream could not be reached or
-refused the credential; and `tunnel-open`, `tunnel-close` and `tunnel-deny` for each tunnel, with
-the destination it asked for. It never contains a credential's value.
+The log itself is `broker.log` in the boot record of the launch that started the broker, which is
+usually `latest`. It has one JSON line per event: `listening` as the broker starts, with the
+credentials it holds by name and its grants, a profile grant's sets and hosts among them, and
+`tunnel-listening` with the tunnel's destinations; `allow` with the credential if there is one, and
+the profile, the set and the rule that allowed it, and the repository for a rule naming one, or for
+a model server the server; `deny` with the reason and status, and what the request asked for when
+the reason names it; `response` with the status, bytes and time taken; `error` when the upstream
+could not be reached or refused the credential; and `tunnel-open`, `tunnel-close` and `tunnel-deny`
+for each tunnel, with the destination it asked for. It never contains a credential's value.
 
 ## Logins inside the guest
 

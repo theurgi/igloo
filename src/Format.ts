@@ -22,8 +22,15 @@ export const printable = (line: string): string =>
     '',
   )
 
-/** Text for one cell of a table, or one line: `printable`, on a single line. */
-export const cell = (text: string): string => printable(text).replaceAll(/[\t\n]/g, ' ')
+/**
+ * Text for one cell of a table, or one line: `printable`, on a single line, and
+ * without the marks that make a terminal show characters in another order than
+ * they are in.
+ */
+export const cell = (text: string): string =>
+  printable(text)
+    .replaceAll(/[\t\n\u2028\u2029]/g, ' ')
+    .replaceAll(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '')
 
 const UNITS = ['B', 'K', 'M', 'G', 'T'] as const
 

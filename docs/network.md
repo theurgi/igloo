@@ -267,6 +267,11 @@ port below 1024 needs privileges a normal user does not have, so publish it on a
 Ports are the project's alone. The file that declares them is outside the workspace, so it is
 written by the same person the ports are published to.
 
+## Seeing what was refused
+
+`igloo log --refused` lists what the broker refused, each with its reason, and `--follow` shows a
+refusal as it happens. See [`igloo log`](getting-started.md#igloo-log).
+
 ## Known limits
 
 - The tunnel carries HTTPS on port 443 and nothing else.

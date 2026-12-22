@@ -164,6 +164,7 @@ tests run, in `src/broker.proxy.test.ts`.
 | `Fallback.ts`                  | `igloo fallback`'s bubblewrap sandbox, for when a VM will not start.                             |
 | `Preflight.ts`                 | `igloo doctor`'s checks, each failure with a remedy.                                             |
 | `BootLog.ts`                   | The record each launch leaves under `.igloo/logs/`.                                              |
+| `BrokerLog.ts`                 | `igloo log`: the broker's log read back, filtered and followed, with nothing a terminal acts on. |
 | `NixLog.ts`                    | nix's errors and warnings from a launch, kept in its record.                                     |
 | `LaunchInputs.ts`              | What a VM was launched from, and the report of what has changed since.                           |
 | `Report.ts`                    | `igloo report`: the version, `doctor` and a boot record, with what identifies replaced.          |

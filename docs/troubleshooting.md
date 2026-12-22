@@ -30,7 +30,7 @@ restart, removes its record again, so `latest` stays on the launch worth reading
 | `nix.log`             | nix's errors and warnings from evaluating the layers and building the runner, as the terminal showed them. Nix 2.30 or later.                                                  |
 | `serial.log`          | The guest's console. The only account of a boot that fails before the guest answers.                                                                                           |
 | `virtiofsd-<tag>.log` | Each share's virtio-fs daemon: `ro-store`, `workspace` and `home`.                                                                                                             |
-| `broker.log`          | The broker's log, one line per request. See [Credentials](credentials.md#pointing-an-agent-at-the-broker).                                                                     |
+| `broker.log`          | The broker's log, one line per request. `igloo log` shows it. See [Credentials](credentials.md#pointing-an-agent-at-the-broker).                                               |
 | `tether.log`          | The SSH connection that carries the guest's ports 3128 and 3129 to the broker.                                                                                                 |
 | `ports.log`           | The SSH forward that publishes the project's `ports`.                                                                                                                          |
 
