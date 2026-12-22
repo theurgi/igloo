@@ -166,8 +166,9 @@ and both have to be listed.
 
 On a network where every connection out has to go through a proxy, name it in `upstreamProxy`. The
 broker then makes its connections through it: the requests it sends with a brokered credential, the
-reads it sends on without one, and every tunnel. A model server on this machine is still reached
-directly.
+reads it sends on without one, and every tunnel. So does the Nix evaluation `igloo up` runs on the
+host, when it downloads an input the store does not have yet. A model server on this machine is
+still reached directly.
 
 ```nix
 {
@@ -176,9 +177,9 @@ directly.
 ```
 
 Set in the user layer, it is the default for every project. A project's `igloo-policy.nix` replaces
-it with a proxy of its own, or with `upstreamProxy = null;` to connect directly. The broker takes no
-proxy from your environment: `HTTPS_PROXY` in your session does not reach it, and this setting is
-the only one it uses.
+it with a proxy of its own, or with `upstreamProxy = null;` to connect directly. Neither the broker
+nor the evaluation takes a proxy from your environment: `HTTPS_PROXY` in your session does not reach
+them, and this setting is the only one they use.
 
 | Scheme       | What the broker speaks to the proxy | Who looks up a destination's name   |
 | ------------ | ----------------------------------- | ----------------------------------- |
@@ -216,6 +217,23 @@ With a proxy set, the broker may connect to the proxy's port in place of 443, so
 tried to go around the proxy is refused by the host's kernel. A proxy on port 443 leaves 443 open,
 and then only the broker keeps to the route. The broker still looks up names itself over port 53:
 the proxy's own, and a destination's under `socks5://`.
+
+The evaluation may connect to the proxy's port in place of 443 in the same way. It is not given the
+password, which Nix could take only where every process of yours could read it, so a proxy that
+insists on one refuses its downloads. A launch needs none when the store already has igloo's inputs,
+and igloo keeps them there once a launch has succeeded. Before the first launch, and after an igloo
+upgrade that moves them, download them yourself:
+
+```sh
+https_proxy="http://you:$(pass show proxy)@proxy.example:3128" \
+  nix flake archive github:theurgi/igloo/v0.9.1
+```
+
+**The build is the host's to configure.** `igloo up` hands the build to the Nix daemon, which
+downloads from binary caches with the host's own proxy settings and never sees `upstreamProxy`. On
+NixOS, `networking.proxy.default` sets the daemon's. A daemon that cannot reach its caches plans to
+build everything from source, and `igloo up` then stops at the sources that would have to be
+downloaded, saying that the runner needs derivations built that can reach the network.
 
 A proxy changed while the VM runs is reported at the next `igloo up`, as the broker's upstream
 proxy, and `igloo restart` applies it.
@@ -277,9 +295,8 @@ refusal as it happens. See [`igloo log`](getting-started.md#igloo-log).
 - The tunnel carries HTTPS on port 443 and nothing else.
 - [An upstream proxy](#an-upstream-proxy) is one proxy for every connection. There is no proxy
   auto-configuration (PAC), no proxy per destination, and no proxy that decrypts what it carries.
-- `upstreamProxy` is the broker's alone. Nix's evaluation of a VM, which `igloo up` runs on the
-  host, may connect only to ports 443 and 53, so on a host that reaches the internet only through a
-  proxy on another port, it cannot fetch an input the store does not have yet.
+- `upstreamProxy` does not reach the Nix daemon, whose proxy is the host's to set, and Nix's
+  evaluation cannot download through a proxy that insists on a password.
 - Destinations match exactly, with no wildcards.
 - `internet` reaches the whole public internet. Anything the guest can read, it can send there.
 - `restricted` stops at the provider. A brokered model call can ask the provider to fetch a URL,

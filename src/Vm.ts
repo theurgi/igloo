@@ -140,6 +140,7 @@ export interface VmSpec extends VmTarget {
   /**
    * The proxy the broker's connections go through, or `undefined` to connect
    * directly. Its password, for one that names a user, is among `brokered`.
+   * What nix fetches through is `evaluation`'s own.
    */
   readonly upstreamProxy: UpstreamProxy | undefined
   /**
@@ -543,6 +544,18 @@ const forwardUnit = (
 })
 
 /**
+ * What a failed evaluation says after nix's own error. A proxy that wants a
+ * password refuses nix, which is not given it, and nix's error does not say
+ * that the policy has one.
+ */
+export const evaluationFailed = (evaluation: Evaluation.Allowance, code: number): string => {
+  const failed = `evaluating the layers failed: nix exited ${String(code)}`
+  return evaluation.proxy?.user === undefined
+    ? failed
+    : `${failed}. If its error above is a download the proxy refused, that is because nix is not given \`upstreamProxy.password\`. Fetch igloo's inputs yourself once, as docs/network.md says under "An upstream proxy", and run this again`
+}
+
+/**
  * The runner's derivation, from the one evaluation of the layers a launch makes.
  *
  * Everything after this works from the `.drv` it returns: the check of what the
@@ -574,7 +587,9 @@ const instantiate = Effect.fnUntraced(
     const printed = yield* handle.stdout.pipe(Stream.decodeText, Stream.mkString)
     const code = yield* handle.exitCode
     if (code !== 0) {
-      return yield* new VmError({ message: `evaluating the layers failed: nix exited ${code}` })
+      return yield* new VmError({
+        message: evaluationFailed(spec.evaluation, code),
+      })
     }
     const drvPath = printed.trim()
     if (!/^\/nix\/store\/[^/\s]+\.drv$/.test(drvPath)) {

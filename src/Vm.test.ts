@@ -650,6 +650,20 @@ describe('Vm.ensureDisk', () => {
   )
 })
 
+describe('Vm.evaluationFailed', () => {
+  const evaluation = { paths: [], flakes: [], uris: [] }
+  const proxy = { host: 'proxy.example', port: 3128, scheme: 'http' } as const
+
+  it('speaks of the proxy’s password only when the policy has one', () => {
+    const plain = 'evaluating the layers failed: nix exited 1'
+    assert.strictEqual(Vm.evaluationFailed(evaluation, 1), plain)
+    assert.strictEqual(Vm.evaluationFailed({ ...evaluation, proxy }, 1), plain)
+    const said = Vm.evaluationFailed({ ...evaluation, proxy: { ...proxy, user: 'me' } }, 1)
+    assert.isTrue(said.startsWith(plain))
+    assert.include(said, 'upstreamProxy.password')
+  })
+})
+
 describe('Vm.sshArgs', () => {
   const bins = Binaries.fromEnv({})
   const spec = specIn('/tmp/x', 'demo')

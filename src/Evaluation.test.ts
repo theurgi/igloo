@@ -1,12 +1,18 @@
 import { BunServices } from '@effect/platform-bun'
 import { assert, describe, it } from '@effect/vitest'
 import { Effect, FileSystem, Scope } from 'effect'
+import { ChildProcessSpawner } from 'effect/unstable/process'
 import * as path from 'node:path'
 
 import * as Evaluation from './Evaluation.ts'
 
-const provided = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Scope.Scope>) =>
-  effect.pipe(Effect.scoped, Effect.provide(BunServices.layer))
+const provided = <A, E>(
+  effect: Effect.Effect<
+    A,
+    E,
+    ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Scope.Scope
+  >,
+) => effect.pipe(Effect.scoped, Effect.provide(BunServices.layer))
 
 describe('Evaluation.args', () => {
   it('confines the evaluation to what it is given', () => {
@@ -78,6 +84,17 @@ describe('Evaluation.confinement', () => {
     assert.strictEqual(rules.at(-1), '--')
   })
 
+  it('puts the proxy’s port in the place of 443, so nothing is fetched around it', () => {
+    const ports = (port: number) =>
+      Evaluation.confinement(
+        { ...allowance, proxy: { host: 'proxy.example', port, scheme: 'http' } },
+        '/tmp/cache',
+        [],
+      ).filter((_, index, all) => all[index - 1] === '--connect-tcp')
+    assert.deepStrictEqual(ports(3128), ['3128', '53'])
+    assert.deepStrictEqual(ports(443), ['443', '53'])
+  })
+
   it('reads the store whatever the allowance says, and each path once', () => {
     const reads = Evaluation.confinement(
       { paths: ['/p/x.nix', '/p/x.nix'], flakes: [], uris: [] },
@@ -85,6 +102,43 @@ describe('Evaluation.confinement', () => {
       [],
     ).filter((_, index, all) => all[index - 1] === '--read')
     assert.deepStrictEqual(reads, ['/nix/store', '/p/x.nix', '/proc/self/maps', '/proc/stat'])
+  })
+})
+
+describe('Evaluation.environment', () => {
+  const allowance = { paths: [], flakes: [], uris: [] }
+  const inherited = [
+    'http_proxy',
+    'https_proxy',
+    'HTTPS_PROXY',
+    'all_proxy',
+    'ALL_PROXY',
+    'no_proxy',
+    'NO_PROXY',
+  ]
+
+  it('takes no proxy from the developer’s environment', () => {
+    const env = Evaluation.environment(allowance, '/c')
+    for (const name of inherited) {
+      assert.isTrue(Object.hasOwn(env, name), name)
+      assert.isUndefined(env[name], name)
+    }
+    assert.strictEqual(env['NIX_CACHE_HOME'], '/c')
+  })
+
+  it('names the policy’s proxy and no other, without its user', () => {
+    const proxied = (proxy: Evaluation.Allowance['proxy']) =>
+      Object.entries(
+        Evaluation.environment({ ...allowance, ...(proxy === undefined ? {} : { proxy }) }, '/c'),
+      ).filter(([name, value]) => value !== undefined && name !== 'NIX_CACHE_HOME')
+
+    assert.deepStrictEqual(proxied({ host: 'proxy.example', port: 3128, scheme: 'http' }), [
+      ['all_proxy', 'http://proxy.example:3128'],
+    ])
+    assert.deepStrictEqual(
+      proxied({ host: '2001:db8::1', port: 1080, scheme: 'socks5h', user: 'me' }),
+      [['all_proxy', 'socks5h://[2001:db8::1]:1080']],
+    )
   })
 })
 
@@ -128,6 +182,58 @@ describe('Evaluation.command', () => {
       )
       assert.isFalse(yield* fs.exists(cache))
     }).pipe(Effect.provide(BunServices.layer)),
+  )
+})
+
+describe('Evaluation.command: a proxy', () => {
+  it.effect('reaches nix as the policy has it, whatever the developer’s environment says', () =>
+    provided(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+        const dir = yield* fs.makeTempDirectoryScoped()
+        // Stands in for igloo-landlock: prints the ports it was given, then
+        // the proxy variables nix would see.
+        const landlock = path.join(dir, 'landlock')
+        yield* fs.writeFileString(
+          landlock,
+          `#!/bin/sh
+while [ "$1" != -- ]; do [ "$1" = --connect-tcp ] && echo "port $2"; shift; done
+env | grep -Ei '^(all|https?|no)_proxy=' | sort
+`,
+        )
+        yield* fs.chmod(landlock, 0o755)
+        const run = Effect.fnUntraced(function* (allowance: Evaluation.Allowance) {
+          const command = yield* Evaluation.command({ landlock, nix: '/n/nix' }, allowance, [])
+          return (yield* spawner.string(command)).trim().split('\n')
+        })
+
+        const before = {
+          HTTPS_PROXY: process.env['HTTPS_PROXY'],
+          no_proxy: process.env['no_proxy'],
+        }
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            for (const [name, value] of Object.entries(before)) {
+              if (value === undefined) delete process.env[name]
+              else process.env[name] = value
+            }
+          }),
+        )
+        process.env['HTTPS_PROXY'] = 'http://session.example:8080'
+        process.env['no_proxy'] = 'github.com'
+
+        const allowance = { paths: [], flakes: [], uris: [] }
+        assert.deepStrictEqual(yield* run(allowance), ['port 443', 'port 53'])
+        assert.deepStrictEqual(
+          yield* run({
+            ...allowance,
+            proxy: { host: 'proxy.example', port: 3128, scheme: 'http', user: 'me' },
+          }),
+          ['port 3128', 'port 53', 'all_proxy=http://proxy.example:3128'],
+        )
+      }),
+    ),
   )
 })
 
@@ -305,6 +411,7 @@ describe('Evaluation.forRunner', () => {
           runnerDir: path.join(project, '.igloo', 'runner'),
           contentModules: [path.join(project, 'igloo.nix')],
           workspaceDir: path.join(project, 'workspace'),
+          proxy: { host: 'proxy.example', port: 3128, scheme: 'http' },
         })
 
         assert.deepStrictEqual(allowance, {
@@ -315,6 +422,7 @@ describe('Evaluation.forRunner', () => {
           ],
           flakes: [path.join(project, '.igloo', 'runner'), igloo],
           uris: ['github:NixOS/nixpkgs/def?narHash=sha256-AAAA%3D'],
+          proxy: { host: 'proxy.example', port: 3128, scheme: 'http' },
         })
         // The rest of the project directory holds the VM's private key.
         assert.notInclude(allowance.paths, project)

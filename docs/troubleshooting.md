@@ -174,6 +174,7 @@ command line and the shell's exit status.
 | `virtiofsd … exited during startup`, or bound no socket | Read the share's `virtiofsd-<tag>.log`, and run `igloo doctor` for `virtiofsd` and `store view`.                                    |
 | `evaluating the layers failed: nix exited …`            | Nix's own error is above it. A content layer that does not evaluate is the usual cause.                                             |
 | `this runner needs … built that can reach the network`  | Review each derivation named, build it yourself, and run `igloo up` again. See [Configuration](configuration.md#what-igloo-builds). |
+| The same, naming many ordinary sources                  | The Nix daemon reached no binary cache. Its proxy is the host's to set: see [An upstream proxy](network.md#an-upstream-proxy).      |
 | `nix build exited …`                                    | Nix's own error is above it. A failed download from a binary cache is not retried by building: run `igloo up` again.                |
 | `a content module overrode policy that mkRunner owns`   | A content layer sets an option policy decides. See [Configuration](configuration.md#what-content-cannot-set).                       |
 | `host port … is already in use`                         | Stop what holds the port, or publish the guest port on another host port.                                                           |
