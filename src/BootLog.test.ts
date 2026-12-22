@@ -1,6 +1,7 @@
 import { BunServices } from '@effect/platform-bun'
 import { assert, describe, it } from '@effect/vitest'
 import { Effect, Exit, FileSystem, Result, Schema } from 'effect'
+import { TestClock } from 'effect/testing'
 
 import * as BootLog from './BootLog.ts'
 
@@ -232,6 +233,33 @@ describe('BootLog phases and the summary', () => {
       // Timestamped, so the gap between two lines is readable even when the
       // phase that spans them never returned.
       assert.match(lines[0].t, /^\d{4}-\d{2}-\d{2}T/)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+  )
+})
+
+describe('BootLog.lastLaunch', () => {
+  it.effect('is the newest launch, passing over what `igloo fallback` recorded', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const logsRoot = yield* fs.makeTempDirectoryScoped()
+      assert.deepStrictEqual(yield* BootLog.lastLaunch(`${logsRoot}/none`), { kind: 'never' })
+
+      const launch = yield* BootLog.open(logsRoot)
+      yield* launch.phase('evaluate', Effect.void)
+      yield* launch.finish(Exit.succeed(undefined))
+      yield* TestClock.adjust('1 minute')
+      const session = yield* BootLog.open(logsRoot)
+      yield* session.phase('sandbox', Effect.void)
+      yield* session.finish(Exit.succeed(undefined))
+      assert.deepStrictEqual(yield* BootLog.lastLaunch(logsRoot), {
+        at: 0,
+        kind: 'ended',
+        outcome: 'success',
+      })
+
+      yield* TestClock.adjust('1 minute')
+      yield* BootLog.open(logsRoot)
+      assert.deepStrictEqual(yield* BootLog.lastLaunch(logsRoot), { kind: 'unfinished' })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
   )
 })

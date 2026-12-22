@@ -141,6 +141,7 @@ tests run, in `src/broker.proxy.test.ts`.
 | `index.ts`                     | The CLI's commands, and the one module of it that reads the process environment.                 |
 | `Binaries.ts`                  | The external programs igloo runs, each overridable by an `IGLOO_*` variable.                     |
 | `Project.ts`                   | The marker, finding a project, creating one, and every path derived from its root.               |
+| `Projects.ts`                  | `ls --all`: every project under the user layer's roots, and what each shows, evaluating nothing. |
 | `Templates.ts`                 | A new project's starting files: one set of the user layer's templates, written by `init`.        |
 | `Cid.ts`                       | The vsock CID, a hash of the project's canonical root.                                           |
 | `Config.ts`                    | Finding, evaluating and composing the layers: the policy, and the content modules.               |
@@ -185,7 +186,7 @@ defines it; `flake.nix` wires them together:
 | `brokerProfiles`            | `nix/profiles/`          | The broker profiles igloo ships, as data, one file each; the package carries them as JSON, `IGLOO_PROFILES`.                                        |
 | `nixosModules.default`      | `nix/host.nix`           | The host side: lingering for the users who run igloo.                                                                                               |
 | `nixosModules.guest`        | `nix/guest.nix`          | The guest core every VM starts from, with the packages in `nix/core-packages.nix` and the `igloo.writableStore` option in `nix/writable-store.nix`. |
-| `homeModules.default`       | `nix/home.nix`           | The user layer and templates, built into the store, and the CLI wrapped with `IGLOO_USER_LAYER` naming it.                                          |
+| `homeModules.default`       | `nix/home.nix`           | The user layer, templates and project roots, built into the store, and the CLI wrapped with `IGLOO_USER_LAYER` naming it.                           |
 | `overlays.default`          | `flake.nix`              | The CLI as this flake built it, as `pkgs.igloo`.                                                                                                    |
 | `devShells.default`         | `nix/devshell.nix`       | The development shell, with the `IGLOO_*` programs pointed at this flake's own builds.                                                              |
 | `formatter`                 | `flake.nix`              | `nix fmt`: nixfmt over the Nix files.                                                                                                               |

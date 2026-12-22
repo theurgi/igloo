@@ -14,6 +14,7 @@ import * as path from 'node:path'
 
 import * as BootLog from './BootLog.ts'
 import * as Flake from './Flake.ts'
+import * as Format from './Format.ts'
 import * as Profiles from './Profiles.ts'
 import * as Project from './Project.ts'
 
@@ -545,19 +546,6 @@ const redactJson = (
 }
 
 /**
- * The escapes and colour codes a console writes, which a pasted report shows as
- * noise: each sequence whole, from a string one such as systemd's OSC 3008
- * context to one of a single character such as its reset, `ESC c`, and any
- * other control character.
- */
-const printable = (line: string): string =>
-  line.replaceAll(
-    // oxlint-disable-next-line no-control-regex -- control characters are what this removes
-    /\u001b[\]PX^_][^\u0007\u001b]*(?:\u0007|\u001b\\)?|\u001b\[[0-?]*[ -/]*[@-~]|\u001b[ -/]*[0-~]|[\u0000-\u0008\u000b-\u001f\u007f]/g,
-    '',
-  )
-
-/**
  * One file's lines, each with what was placed in it. JSON is redacted value by
  * value rather than as text, so that an escape such as `\n` cannot hide where a
  * word begins. A line that is not the JSON its file should hold is text.
@@ -584,7 +572,7 @@ const redactFile = (values: Values, name: string, text: string): Array<Redacted>
     const decoded = ofJson ? decodeJson(line) : Option.none()
     return Option.isSome(decoded) && Predicate.isObject(decoded.value)
       ? redactJson(decoded.value, each)
-      : redactText(values, printable(line))
+      : redactText(values, Format.printable(line))
   })
 }
 

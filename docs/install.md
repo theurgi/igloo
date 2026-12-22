@@ -131,6 +131,7 @@ wrapped with your user layer.
 | `programs.igloo.package`        | package          | `igloo.packages.${system}.default` |
 | `programs.igloo.policy`         | attribute set    | `{ }`                              |
 | `programs.igloo.templates`      | paths by name    | `{ }`                              |
+| `programs.igloo.projectRoots`   | list of strings  | `[ ]`                              |
 | `programs.igloo.guest.modules`  | list of paths    | `[ ]`                              |
 | `programs.igloo.guest.packages` | list of packages | `[ ]`                              |
 
@@ -146,6 +147,8 @@ wrapped with your user layer.
   project: the set `--template` names, or the one named `default`. Each is a directory laid out like
   a project's root, as a path, or a derivation that builds the directory, and a lone one is the set
   named `default`. [Templates](configuration.md#templates) describes what goes in them.
+- **`projectRoots`** are the directories your projects are in, for `igloo ls --all` to list. See
+  [Project roots](configuration.md#project-roots).
 - **`guest.modules`** are NixOS modules for every VM you run, as paths. They are evaluated later,
   when a VM is built, against igloo's own nixpkgs rather than home-manager's. Each must be inside
   the Nix store — in a flake-based configuration every path is — and home-manager refuses the

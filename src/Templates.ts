@@ -1,4 +1,4 @@
-import { Effect, FileSystem, Result, Schema } from 'effect'
+import { Effect, FileSystem, PlatformError, Result, Schema } from 'effect'
 import * as path from 'node:path'
 
 export class TemplateError extends Schema.TaggedError<TemplateError>()('TemplateError', {
@@ -130,6 +130,13 @@ export const fillIn = (
   })
   return { bytes: replaced ? encoder.encode(filled) : bytes, missing: [...missing] }
 }
+
+/** The values igloo fills in for the project at `root` itself. */
+const ownValues = (root: string): ReadonlyArray<readonly [string, string]> => [
+  ['at', '@'],
+  ['project_name', path.basename(root)],
+  ['project_root', root],
+]
 
 type Kind = 'directory' | 'file' | 'link' | 'missing' | 'other'
 
@@ -280,12 +287,7 @@ export const plan = Effect.fnUntraced(function* (
   const dir = yield* fs
     .realPath(chosen)
     .pipe(Effect.mapError(() => new TemplateError({ message: `cannot resolve ${chosen}` })))
-  const values = new Map([
-    ...Object.entries(source.set),
-    ['at', '@'],
-    ['project_name', path.basename(root)],
-    ['project_root', root],
-  ])
+  const values = new Map([...Object.entries(source.set), ...ownValues(root)])
 
   const entries: Array<Entry> = []
   const unfilled: Array<string> = []
@@ -356,6 +358,100 @@ export const write = Effect.fnUntraced(function* (
     }
   }
   return { kind: 'set', name: planned.name, outcomes }
+})
+
+/**
+ * How a project's file stands to the template at its path now: as the template
+ * would write it, not so, not there, or not known, for a template with a value
+ * given as `--set`, which igloo does not keep.
+ */
+export const STATUSES = ['same', 'differs', 'missing', 'not checked'] as const
+
+export interface Compared {
+  readonly path: string
+  readonly status: (typeof STATUSES)[number]
+}
+
+export type Comparison =
+  /** It was made from no set, or there is none to compare it with. */
+  | { readonly kind: 'none' }
+  /** The set it was made from is not declared now. */
+  | { readonly kind: 'gone'; readonly name: string }
+  | { readonly kind: 'set'; readonly files: ReadonlyArray<Compared>; readonly name: string }
+
+export const NOT_COMPARED: Comparison = { kind: 'none' }
+
+/**
+ * Whether the file at `target` holds `bytes`. Its size is looked at first, so
+ * one a guest has filled is not read to find out that it differs.
+ */
+const holds = Effect.fnUntraced(function* (target: string, bytes: Uint8Array) {
+  const fs = yield* FileSystem.FileSystem
+  const info = yield* fs.stat(target)
+  if (Number(info.size) !== bytes.length) return false
+  return Buffer.from(yield* fs.readFile(target)).equals(bytes)
+})
+
+/** How the project at `root` stands to one template, following no link in the project. */
+const compareOne = Effect.fnUntraced(function* (
+  found: Found,
+  root: string,
+  values: ReadonlyMap<string, string>,
+) {
+  const fs = yield* FileSystem.FileSystem
+  for (const parent of parents(root, found.path)) {
+    const kind = yield* kindOf(parent)
+    if (kind === 'missing') return 'missing' satisfies Compared['status']
+    if (kind !== 'directory') return 'differs' satisfies Compared['status']
+  }
+  const target = path.join(root, found.path)
+  const kind = yield* kindOf(target)
+  if (kind === 'missing') return 'missing' satisfies Compared['status']
+  if (kind !== found.kind) return 'differs' satisfies Compared['status']
+  const same = (is: Effect.Effect<boolean, PlatformError.PlatformError, FileSystem.FileSystem>) =>
+    is.pipe(
+      // One that cannot be read is not one that is the same.
+      Effect.orElseSucceed(() => false),
+      Effect.map((yes): Compared['status'] => (yes ? 'same' : 'differs')),
+    )
+  if (found.kind === 'link') {
+    return yield* same(fs.readLink(target).pipe(Effect.map(leads => leads === found.target)))
+  }
+  const raw = yield* fs
+    .readFile(found.from)
+    .pipe(Effect.mapError(() => new TemplateError({ message: `cannot read ${found.from}` })))
+  const filled = fillIn(raw, values)
+  if (filled.missing.length > 0) return 'not checked' satisfies Compared['status']
+  return yield* same(holds(target, filled.bytes))
+})
+
+/**
+ * Compare the project at `root` with the set in `dir` it was made from, as its
+ * marker records it, writing nothing. A marker with no record is from before
+ * sets had names, when what `init` wrote is what `default` now names.
+ */
+export const compare = Effect.fnUntraced(function* (
+  dir: string | undefined,
+  recorded: string | null | undefined,
+  root: string,
+): Effect.fn.Return<Comparison, TemplateError, FileSystem.FileSystem> {
+  const fs = yield* FileSystem.FileSystem
+  if (recorded === null) return NOT_COMPARED
+  const name = recorded ?? DEFAULT
+  const there = dir !== undefined && (yield* kindOf(dir)) !== 'missing'
+  if (!there || !(yield* setsIn(dir)).includes(name)) {
+    return recorded === undefined ? NOT_COMPARED : { kind: 'gone', name }
+  }
+  const chosen = path.join(dir, name)
+  const from = yield* fs
+    .realPath(chosen)
+    .pipe(Effect.mapError(() => new TemplateError({ message: `cannot resolve ${chosen}` })))
+  const values = new Map(ownValues(root))
+  const files: Array<Compared> = []
+  for (const found of yield* walk(from, '')) {
+    files.push({ path: found.path, status: yield* compareOne(found, root, values) })
+  }
+  return { kind: 'set', files, name }
 })
 
 /**

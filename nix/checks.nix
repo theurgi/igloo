@@ -37,6 +37,10 @@ let
             type = lib.types.anything;
             default = [ ];
           };
+          options.home.homeDirectory = lib.mkOption {
+            type = lib.types.str;
+            default = "/home/you";
+          };
           config._module.args.pkgs = pkgs;
         }
       ]
@@ -665,6 +669,65 @@ lib.mapAttrs refusedOnEvaluation {
       fi
       touch $out
     '';
+
+  # The directories `igloo ls --all` looks in, as the layer hands them to the
+  # CLI: absolute, and no file at all where none is named, which the CLI
+  # tells from an empty list. A relative one, or a path, which would be
+  # copied into the store, is refused.
+  user-layer-project-roots =
+    let
+      layerOf =
+        projectRoots:
+        builtins.head
+          (homeConfig [
+            {
+              programs.igloo = {
+                enable = true;
+                package = pkgs.writeShellScriptBin "igloo" "";
+                inherit projectRoots;
+              };
+            }
+          ]).home.packages;
+      accepted =
+        root:
+        (builtins.tryEval (
+          builtins.deepSeq
+            (homeConfig [ { programs.igloo.projectRoots = [ root ]; } ]).programs.igloo.projectRoots
+            true
+        )).success;
+    in
+    assert lib.assertMsg (
+      !lib.any accepted [
+        "projects"
+        "~other/projects"
+        ""
+        ./profiles
+      ]
+    ) "user-layer-project-roots: a root that is no absolute directory as a string is accepted";
+    pkgs.runCommandLocal "igloo-check-user-layer-project-roots"
+      {
+        named = layerOf [
+          "~/projects"
+          "~"
+          "/srv/work"
+        ];
+        none = layerOf [ ];
+      }
+      ''
+        layer() {
+          grep -o '${builtins.storeDir}/[^/'"'"']*-igloo-user-layer' "$1/bin/igloo" | head -n 1
+        }
+        found=$(cat "$(layer "$named")/project-roots.json")
+        if [ "$found" != '["/home/you/projects","/home/you","/srv/work"]' ]; then
+          echo "user-layer-project-roots: the layer holds $found" >&2
+          exit 1
+        fi
+        if [ -e "$(layer "$none")/project-roots.json" ]; then
+          echo "user-layer-project-roots: the layer names roots where none are declared" >&2
+          exit 1
+        fi
+        touch $out
+      '';
 
   # The user layer's templates, a directory per set under `templates/`. A
   # lone path is the set named `default`, an attribute set is a set per

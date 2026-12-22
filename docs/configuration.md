@@ -408,6 +408,9 @@ you build them, as the example under [Values](#values) builds one.
 A template is written once. From then on the file is the project's, to edit or delete, and a later
 change to the template reaches new projects only.
 
+`igloo ls --all` shows how each project's files
+[compare](getting-started.md#igloo-ls---all---verbose) with the set it was made from.
+
 ### Values
 
 A template can leave a value to be filled in, written as a name between two `@`:
@@ -481,6 +484,20 @@ A value your configuration knows, such as a package's store path, needs no place
 - **Only text is filled in.** A file that is not UTF-8, or that holds a NUL byte, is copied byte for
   byte, and so is any file with no placeholder in it.
 - **A directory is made for the files in it.** An empty one in the templates is not created.
+
+## Project roots
+
+igloo keeps no list of your projects: a project is a directory with a marker in it, so one that is
+moved or deleted leaves nothing behind to go stale. For `igloo ls --all` to list them, name the
+directories they are in:
+
+```nix
+programs.igloo.projectRoots = [ "~/projects" ];
+```
+
+Each is a string, an absolute path or one starting with `~/`, and the projects directly under it are
+listed. One further down is not: name the directory it is in as well. This decides what is listed
+and nothing else. A project outside every root works the same.
 
 ## Applying a change
 
