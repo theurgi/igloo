@@ -224,7 +224,7 @@ generated file.
 | `vcpu`           | user and project | `4`                 | Guest CPUs.                                              |
 | `brokerMem`      | user and project | unset: no bound     | The most memory the VM's broker may use, in MiB.         |
 | `disk`           | user and project | unset: no disk      | The size of the VM's own disk, in MiB.                   |
-| `network`        | user and project | `"internet"`        | What the VM can reach: `none`, `restricted`, `internet`. |
+| `network`        | user and project | `"none"`            | What the VM can reach: `none`, `restricted`, `internet`. |
 | `networkCeiling` | user             | unset: no ceiling   | The most any project may ask for.                        |
 | `tunnel`         | project          | `[ ]`               | Destinations under `restricted`.                         |
 | `tunnelCeiling`  | user             | unset: none allowed | The destinations a project may list in `tunnel`.         |
@@ -278,12 +278,12 @@ The guest formats it the first time it boots with it.
   the file as well.
 
 **`network`** set in the user layer is the default for every project. Set in a project, it is that
-project's request, which may narrow `networkCeiling` and not widen it. The default is `"internet"`
-because a coding agent that cannot reach its API is the wrong place to start, and `"none"` is one
-line away. **`networkCeiling`** bounds both: a user-layer `network` above it is an error, as is a
-project asking for more. A ceiling below `"internet"` with no `network` beside it is also the
-default: `networkCeiling = "restricted"` on its own gives every project `restricted`, and a project
-may still ask for `none`. [Network](network.md#network-modes) describes what each mode reaches.
+project's request, which may narrow `networkCeiling` and not widen it. The default is `"none"`, so
+that whatever a VM reaches is something you wrote down: an agent needs `"internet"`, or
+`"restricted"` with what it uses, before it can reach its model. **`networkCeiling`** bounds both
+layers: a user-layer `network` above it is an error, as is a project asking for more. It chooses
+nothing itself, so with only a ceiling set a VM still reaches nothing.
+[Network](network.md#network-modes) describes what each mode reaches.
 
 **`tunnel`** lists the hostnames a project reaches under `restricted`, and every one has to be in
 the user layer's **`tunnelCeiling`**. An unset ceiling allows nothing, so a project can list no

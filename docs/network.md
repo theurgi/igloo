@@ -47,7 +47,25 @@ changes, rather than rewriting it, a running broker keeps the nameservers it sta
 | `restricted` | the hostnames listed in the project's `tunnel` | allowed                                |
 | `internet`   | any public hostname                            | allowed                                |
 
-`internet` is the default.
+The default is `none`: a VM reaches nothing until you say otherwise. To let one project's VM reach
+the internet, write this in its `igloo-policy.nix`:
+
+```nix
+{
+  network = "internet";
+}
+```
+
+or, for every project, set it in your home-manager configuration:
+
+```nix
+{
+  programs.igloo.policy.network = "internet";
+}
+```
+
+`igloo up` says so when a VM reaches nothing because neither file chose. Writing `network = "none";`
+makes that the choice, and ends the note.
 
 - **`none`** reaches nothing. A project that lists `tunnel` destinations, or has a brokered
   credential or a model server, under `none` is refused, so that nobody believes a VM can reach
@@ -73,8 +91,9 @@ changes, rather than rewriting it, a running broker keeps the nameservers it sta
 
 1. A project's own `network`, if it sets one. It may not exceed the user layer's `networkCeiling`.
 2. Otherwise the user layer's `network`. It may not exceed `networkCeiling` either.
-3. Otherwise `networkCeiling`, if it is below `internet`.
-4. Otherwise `internet`.
+3. Otherwise `none`.
+
+A `networkCeiling` is a bound and not a choice: on its own it gives no project any network.
 
 The modes rank `none` < `restricted` < `internet`. A request above the ceiling is an error that
 names both files, rather than being lowered quietly.

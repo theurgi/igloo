@@ -2042,6 +2042,16 @@ EOF
 	else
 		verdict FAIL up-credentials "it did not boot — read steps/up-credentials.txt"
 	fi
+	# Neither layer here sets `network`, so this is the launch that shows what a
+	# VM gets then: nothing, with a line saying so and how to change it.
+	if [ -n "$vm_up" ]; then
+		if grep -q 'this VM reaches no network, because nothing sets `network`' "$out/steps/up-credentials.txt" &&
+			[ -z "$(own_units 'igloo-*-broker.service')" ]; then
+			verdict PASS default-no-network "with no \`network\` set, a VM has no broker and so no way out, and up says how to give it one"
+		else
+			verdict FAIL default-no-network "a VM with no \`network\` set has a broker, or up did not say it reaches nothing — read steps/up-credentials.txt"
+		fi
+	fi
 	keep_boot up-credentials
 
 	if [ -n "$vm_up" ]; then

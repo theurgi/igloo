@@ -47,7 +47,9 @@ A project's `igloo-policy.nix` declares credentials for that project alone:
 
 ### In the user layer, for several projects
 
-The user layer declares credentials once and lists the projects each one goes to:
+The user layer declares credentials once and lists the projects each one goes to. A project given a
+brokered one needs a `network` other than `none`, the default, set in either file, or `igloo up`
+refuses it:
 
 ```nix
 { config, ... }:
