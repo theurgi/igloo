@@ -232,7 +232,7 @@ generated file.
 | `secrets`        | user and project | none                | Credentials, brokered or delivered.                      |
 | `profiles`       | user and project | igloo's own         | What a brokered credential may do at a service.          |
 | `modelServers`   | user and project | none                | Model servers on this machine the broker may call.       |
-| `upstreamProxy`  | user and project | unset: direct       | The proxy the broker's connections go through.           |
+| `upstreamProxy`  | user and project | unset: direct       | The proxy the host side's connections go through.        |
 
 **`mem`** and **`vcpu`** are positive whole numbers. Set in the user layer, they are the default for
 every project. Set in a project, they replace it for that project alone, larger or smaller, so the
@@ -315,12 +315,12 @@ and the user layer's to the projects each one lists. A server's `models` limits 
 it may name, for a server such as llama-swap that loads whichever model is asked for.
 [Model servers on this machine](credentials.md#model-servers-on-this-machine) covers them.
 
-**`upstreamProxy`** is the proxy the broker reaches everything but a model server through, for a
-network that lets nothing out any other way: a URL such as `"http://proxy.example:3128"` or
-`"socks5h://proxy.example:1080"`, or, for one that authenticates, `{ url; user; password; }` with
-the password read as a credential's `source` is. Like `mem`, a project's value replaces the user
-layer's, and a project's `null` connects directly. [Network](network.md#an-upstream-proxy) has the
-schemes and what each one changes.
+**`upstreamProxy`** is the proxy the broker reaches everything but a model server through, and Nix's
+evaluation its downloads, for a network that lets nothing out any other way: a URL such as
+`"http://proxy.example:3128"` or `"socks5h://proxy.example:1080"`, or, for one that authenticates,
+`{ url; user; password; }` with the password read as a credential's `source` is. Like `mem`, a
+project's value replaces the user layer's, and a project's `null` connects directly.
+[Network](network.md#an-upstream-proxy) has the schemes and what each one changes.
 
 ### A user layer's policy
 

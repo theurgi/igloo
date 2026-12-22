@@ -266,6 +266,8 @@ const specFor = Effect.fnUntraced(function* (input: { readonly cid: Option.Optio
       runnerDir: project.runnerDir,
       contentModules: plan.runner.contentModules,
       workspaceDir: project.workspaceDir,
+      // Whatever the network mode: this is the host fetching, not the guest.
+      proxy: config.policy.upstreamProxy?.proxy,
     }),
     flakeRef,
     guestWritable,

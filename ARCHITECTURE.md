@@ -546,15 +546,19 @@ files and the TLS roots at nix's default path, whichever the host has (`Evaluati
 resolves a host name itself rather than asking nscd, so without the resolver's files it finds no
 nameserver even on a host that runs nscd. It may write only a cache directory made for the one
 evaluation, which `NIX_CACHE_HOME` points it at in place of the user's, and connect over TCP only to
-ports 443 and 53. The rest of the project directory, where the VM's private key is, is readable to
-neither (`Evaluation.forRunner`). Any new evaluation goes through `Evaluation.command`.
+ports 443 and 53. With `upstreamProxy` in the policy, the runner's evaluation fetches through that
+proxy and its port takes 443's place, so a fetch around it is refused by the kernel; on 443, the
+route is nix's alone to hold. nix takes no proxy from the user's environment, and is not given the
+proxy's password, which it could take only in a variable any of the user's processes could read
+(`Evaluation.environment`). The rest of the project directory, where the VM's private key is, is
+readable to neither (`Evaluation.forRunner`). Any new evaluation goes through `Evaluation.command`.
 
 Left open: what a file's metadata says, its existence among it, since Landlock refuses a file when
 it is opened and not when it is looked up; and UDP. A `nix.conf` outside the store is not read
 during an evaluation.
 
 **Held by:** `Evaluation.command`, `Evaluation.args`, `Evaluation.confinement`,
-`Evaluation.forRunner`, `landlock.c`, and their two callers.
+`Evaluation.environment`, `Evaluation.forRunner`, `landlock.c`, and their two callers.
 
 ### Building a runner runs nothing that can reach the network
 

@@ -1,10 +1,12 @@
 import type { Binaries } from './Binaries.ts'
+import type { UpstreamProxy } from './broker.ts'
 
 import { Effect, FileSystem, Option, Schema } from 'effect'
 import { ChildProcess } from 'effect/unstable/process'
 import * as crypto from 'node:crypto'
 import * as path from 'node:path'
 
+import { proxyUrl } from './broker.ts'
 import { storeDir } from './StoreView.ts'
 import { resolverFiles } from './Systemd.ts'
 
@@ -34,6 +36,8 @@ export interface Allowance {
   readonly flakes: readonly string[]
   /** URI prefixes evaluation may fetch. The flake's own inputs are fetches too. */
   readonly uris: readonly string[]
+  /** The policy's upstream proxy, which every fetch goes through. Without one, a fetch is direct. */
+  readonly proxy?: UpstreamProxy
 }
 
 /**
@@ -107,7 +111,9 @@ export const FETCHING: readonly string[] = [...resolverFiles, '/etc/ssl/certs/ca
 
 /**
  * `igloo-landlock`'s arguments for one evaluation, through the `--` that ends
- * them. `cache` is the only place it may write.
+ * them. `cache` is the only place it may write. A proxy's port takes 443's
+ * place, so a fetch made around the proxy is refused by the kernel; 53 stays,
+ * for the proxy's own name and for what `socks5://` has nix resolve.
  */
 export const confinement = (
   allowance: Allowance,
@@ -115,7 +121,7 @@ export const confinement = (
   fetching: readonly string[],
 ): Array<string> => [
   '--connect-tcp',
-  '443',
+  String(allowance.proxy?.port ?? 443),
   '--connect-tcp',
   '53',
   ...[
@@ -125,6 +131,37 @@ export const confinement = (
   cache,
   '--',
 ]
+
+/** Every variable libcurl, which nix fetches with, takes a proxy or an exception to one from. */
+const PROXY_VARIABLES = [
+  'http_proxy',
+  'https_proxy',
+  'HTTPS_PROXY',
+  'all_proxy',
+  'ALL_PROXY',
+  'no_proxy',
+  'NO_PROXY',
+]
+
+/**
+ * What one evaluation's environment changes of the developer's: nix's cache,
+ * and the proxy it fetches through, which is the policy's or none. The
+ * developer's own proxy variables are removed, so that a proxy comes from the
+ * policy for nix as it does for the broker.
+ *
+ * `all_proxy` takes every scheme `upstreamProxy` does, and libcurl reads each as
+ * the broker does. A proxy's password is not in it: libcurl would take one only
+ * in this URL, where every process of the developer's could read it for as long
+ * as nix runs. A proxy that insists on one refuses the fetch.
+ */
+export const environment = (
+  allowance: Allowance,
+  cache: string,
+): Record<string, string | undefined> => ({
+  ...Object.fromEntries(PROXY_VARIABLES.map(name => [name, undefined])),
+  ...(allowance.proxy === undefined ? {} : { all_proxy: proxyUrl(allowance.proxy) }),
+  NIX_CACHE_HOME: cache,
+})
 
 /**
  * `nix` with `nixArgs`, confined to the allowance twice: by `args`, and by the
@@ -138,8 +175,8 @@ export const confinement = (
  * fetch reads (`FETCHING`); may write only a cache of its own,
  * `NIX_CACHE_HOME`, fresh for this evaluation, in place of the developer's,
  * which holds a copy of everything nix has fetched for them; and may connect
- * over TCP only to 443, the port of every URI it may fetch, and to 53, for a
- * resolver that retries over TCP. It reaches the daemon through a Unix socket
+ * over TCP only to 443, the port of every URI it may fetch, or to the policy's
+ * proxy's port in its place, and to 53, for a resolver that retries over TCP. It reaches the daemon through a Unix socket
  * with a path, which Landlock does not see.
  *
  * A fresh cache costs no download: nix takes an input a lock file names from
@@ -160,7 +197,7 @@ export const command = Effect.fnUntraced(function* (
   return ChildProcess.make(
     programs.landlock,
     [...confinement(allowance, cache, fetching), programs.nix, ...nixArgs, ...args(allowance)],
-    { env: { NIX_CACHE_HOME: cache }, extendEnv: true, stderr: 'inherit', stdin: 'ignore' },
+    { env: environment(allowance, cache), extendEnv: true, stderr: 'inherit', stdin: 'ignore' },
   )
 })
 
@@ -314,7 +351,7 @@ export const readLock = Effect.fnUntraced(function* (iglooFlakePath: string) {
 /**
  * What evaluating one project's runner may read and fetch: its content layers,
  * its workspace, the runner's flake and igloo's, and the inputs igloo's own
- * flake is locked to.
+ * flake is locked to, through the policy's upstream proxy if it names one.
  *
  * The workspace is readable because content may come from it — a project layer
  * importing a module the repository carries. Nothing there is hidden from the
@@ -327,11 +364,13 @@ export const forRunner = Effect.fnUntraced(function* (input: {
   readonly runnerDir: string
   readonly contentModules: readonly string[]
   readonly workspaceDir: string
+  readonly proxy: UpstreamProxy | undefined
 }) {
   const lock = yield* readLock(input.iglooFlakePath)
   return {
     paths: yield* readable([...input.contentModules, input.workspaceDir]),
     flakes: [input.runnerDir, input.iglooFlakePath],
     uris: lockedUris(lock),
+    ...(input.proxy === undefined ? {} : { proxy: input.proxy }),
   } satisfies Allowance
 })

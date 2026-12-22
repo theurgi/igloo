@@ -486,26 +486,38 @@ if [ -n "$landlock_bin" ]; then
 	# store is a scratch one inside the cache, the one place the rules let nix
 	# write, so nothing of the user's store is touched.
 	cat >"$scratch/evaluation-rules.ts" <<-'EOF'
-		// evaluation-rules <repo> <cache> — Evaluation.confinement's arguments
-		// for an evaluation that allows nothing beyond its own, one per line,
-		// with FETCHING's files the host has, as Evaluation.command passes them.
+		// evaluation-rules <repo> <cache> <landlock> [<proxy port>] — env's
+		// arguments for an evaluation that allows nothing beyond its own, one
+		// per line: Evaluation.environment's changes, then igloo-landlock under
+		// Evaluation.confinement's rules, with FETCHING's files the host has, as
+		// Evaluation.command passes them. With a port, for a policy whose
+		// upstream proxy is an http:// one there, on loopback.
 		import { existsSync } from 'node:fs'
-		const [repo = '', cache = ''] = process.argv.slice(2)
-		const { FETCHING, confinement } = await import(`${repo}/src/Evaluation.ts`)
+		const [repo = '', cache = '', landlock = '', port] = process.argv.slice(2)
+		const { FETCHING, confinement, environment } = await import(`${repo}/src/Evaluation.ts`)
+		const proxy = { host: '127.0.0.1', port: Number(port), scheme: 'http' }
+		const allowance = { flakes: [], paths: [], ...(port === undefined ? {} : { proxy }) }
+		const changes = Object.entries(environment(allowance, cache) as Record<string, string | undefined>)
+		for (const [name, value] of changes) if (value === undefined) console.log(`-u\n${name}`)
+		for (const [name, value] of changes) if (value !== undefined) console.log(`${name}=${value}`)
+		console.log(landlock)
 		const fetching = (FETCHING as readonly string[]).filter(file => existsSync(file))
-		for (const argument of confinement({ flakes: [], paths: [] }, cache, fetching)) console.log(argument)
+		for (const argument of confinement(allowance, cache, fetching)) console.log(argument)
 	EOF
+	# evaluation_fetch <cache> — fetch $fetch_url as the evaluation `fetch_rules` describes would
+	evaluation_fetch() {
+		HOME="$1" TMPDIR="$1" NIX_REMOTE="local?root=$1/store" \
+			timeout 120 env "${fetch_rules[@]}" "$(readlink -f "$(command -v nix)")" \
+			--extra-experimental-features nix-command store prefetch-file "$fetch_url"
+	}
 	fetch_cache="$scratch/evaluation-cache"
 	mkdir -p "$fetch_cache"
-	mapfile -t fetch_rules < <(bun "$scratch/evaluation-rules.ts" "$repo" "$fetch_cache" 2>"$out/steps/evaluation-rules.txt")
+	mapfile -t fetch_rules < <(bun "$scratch/evaluation-rules.ts" "$repo" "$fetch_cache" "$landlock_bin" 2>"$out/steps/evaluation-rules.txt")
 	fetch_url="https://github.com/theurgi/igloo/archive/refs/tags/v0.8.0.tar.gz"
 	started=$EPOCHREALTIME
 	if [ "${fetch_rules[-1]:-}" != "--" ]; then
 		verdict FAIL evaluation-fetches "Evaluation.confinement's arguments could not be read — read steps/evaluation-rules.txt"
-	elif env -u https_proxy -u HTTPS_PROXY -u http_proxy -u HTTP_PROXY -u all_proxy -u ALL_PROXY \
-		HOME="$fetch_cache" TMPDIR="$fetch_cache" NIX_CACHE_HOME="$fetch_cache" NIX_REMOTE="local?root=$fetch_cache/store" \
-		timeout 120 "$landlock_bin" "${fetch_rules[@]}" "$(readlink -f "$(command -v nix)")" \
-		--extra-experimental-features nix-command store prefetch-file "$fetch_url" >"$out/steps/evaluation-fetch.txt" 2>&1; then
+	elif evaluation_fetch "$fetch_cache" >"$out/steps/evaluation-fetch.txt" 2>&1; then
 		timed evaluation-fetch "$started"
 		verdict PASS evaluation-fetches "nix under the evaluation's rules fetched an input the store lacked: its resolver files are readable to it"
 	else
@@ -516,6 +528,47 @@ if [ -n "$landlock_bin" ]; then
 			verdict PASS evaluation-fetches "nix under the evaluation's rules got past the lookup, though the download failed after it — steps/evaluation-fetch.txt has why"
 		else
 			verdict FAIL evaluation-fetches "nix under the evaluation's rules failed before it could show the lookup worked — read steps/evaluation-fetch.txt"
+		fi
+	fi
+
+	# The same fetch under a policy with an upstream proxy: a real one on
+	# loopback, counted from its own log. The rules allow its port and not 443,
+	# so a fetch that succeeds went through it. The session's own proxy, named
+	# here at a port nothing listens on, must not reach nix.
+	if ! command -v tinyproxy >/dev/null; then
+		verdict FAIL evaluation-fetches-proxied "tinyproxy is not on PATH — run this in the flake's devshell"
+	else
+		fetch_proxy="$scratch/evaluation-proxy"
+		fetch_cache="$scratch/evaluation-cache-proxied"
+		mkdir -p "$fetch_proxy" "$fetch_cache"
+		fetch_proxy_port=$(bun -e 'const s = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } }); console.log(s.port); s.stop(true)')
+		cat >"$fetch_proxy/tinyproxy.conf" <<-EOF
+			Port $fetch_proxy_port
+			Listen 127.0.0.1
+			Timeout 60
+			LogFile "$fetch_proxy/tinyproxy.log"
+			LogLevel Connect
+			Allow 127.0.0.1
+			ConnectPort 443
+		EOF
+		tinyproxy -d -c "$fetch_proxy/tinyproxy.conf" >"$fetch_proxy/tinyproxy.out" 2>&1 &
+		fetch_proxy_pid=$!
+		for _ in $(seq 50); do
+			grep -q 'Accepting connections\|listening on' "$fetch_proxy/tinyproxy.log" 2>/dev/null && break
+			sleep 0.1
+		done
+		mapfile -t fetch_rules < <(bun "$scratch/evaluation-rules.ts" "$repo" "$fetch_cache" "$landlock_bin" "$fetch_proxy_port" 2>>"$out/steps/evaluation-rules.txt")
+		started=$EPOCHREALTIME
+		HTTPS_PROXY=http://127.0.0.1:9 evaluation_fetch "$fetch_cache" >"$out/steps/evaluation-fetch-proxied.txt" 2>&1
+		fetched=$?
+		timed evaluation-fetch-proxied "$started"
+		kill "$fetch_proxy_pid" 2>/dev/null
+		proxied=$(grep -c 'Request (file descriptor [0-9]*): CONNECT github.com:443 ' "$fetch_proxy/tinyproxy.log")
+		echo "exit $fetched; tinyproxy: $proxied CONNECT to github.com" >>"$out/steps/evaluation-fetch-proxied.txt"
+		if [ "$fetched" -eq 0 ] && [ "$proxied" -ge 1 ]; then
+			verdict PASS evaluation-fetches-proxied "with an upstream proxy, nix under the evaluation's rules fetched an input through it, taking no proxy from the session: $proxied CONNECT in its log"
+		else
+			verdict FAIL evaluation-fetches-proxied "nix exited $fetched with $proxied CONNECT to github.com in the proxy's log — read steps/evaluation-fetch-proxied.txt"
 		fi
 	fi
 fi
