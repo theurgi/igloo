@@ -3583,6 +3583,16 @@ EOF
 					verdict FAIL tunnel-scopes-destinations "an unlisted destination was not refused — read artifacts/restricted.txt"
 				fi
 
+				# The same refusal, read on the host by the command for it, and
+				# nothing that was not refused beside it.
+				step log-refused -- "$repo/bin/igloo" log --refused --host files.pythonhosted.org
+				if grep -q 'REFUSED .*files.pythonhosted.org is not a destination this VM may reach' "$out/steps/log-refused.txt" &&
+					! grep -qE '  (allowed|opened|started) ' "$out/steps/log-refused.txt"; then
+					verdict PASS log-shows-refusal "igloo log --refused names the host that was refused, and why"
+				else
+					verdict FAIL log-shows-refusal "igloo log did not show the refusal — read steps/log-refused.txt"
+				fi
+
 				# Closed by the broker for the name in the hello, which its log
 				# says, rather than by the CDN or a timeout.
 				if grep -qx 'fronted 000' "$out/artifacts/restricted.txt" &&

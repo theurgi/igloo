@@ -218,6 +218,37 @@ parse  stopped  12d 4h ago       812M  rust: 5 same                /home/you/pro
 once, by `init`. It evaluates nothing, so it does not say whether a running VM's configuration has
 changed; `igloo up` in the project does.
 
+### `igloo log`
+
+Show the broker's log: what the guest asked to reach, and what was refused and why. It is the first
+place to look when an agent cannot reach something.
+
+```
+$ igloo log
+2026-01-12 09:14:02  tunnels   to pypi.org
+2026-01-12 09:14:02  started   the broker, holding GITHUB_TOKEN
+2026-01-12 09:14:31  opened    pypi.org:443 at 151.101.0.223
+2026-01-12 09:15:07  REFUSED   example.com:443: example.com is not a destination this VM may reach (403)
+```
+
+Without a flag it prints the newest log there is and ends, whether or not the VM is running. A VM
+with `network = "none"` and no brokered credential has no broker, and no log.
+
+- **`--follow`**, or `-f`, goes on to what is written next, across a restarted broker and a new
+  boot, until you stop it.
+- **`--refused`** shows only what the broker refused.
+- **`--host name`** shows only what was asked of that host or a name beneath it: `github.com` takes
+  in `api.github.com`.
+- **`--credential name`** shows only requests made with that credential.
+- **`--event name`** shows only that event, by its name in the
+  [log itself](credentials.md#pointing-an-agent-at-the-broker): `allow`, `deny`, `tunnel-deny` and
+  so on.
+
+The last three may each be given more than once, for any of the values. Different flags narrow one
+another. Times are in this machine's time zone. The guest chose much of what the log holds, such as
+the names it asked for, so `igloo log` leaves out control characters, which reading the file with
+`cat` or `tail` does not.
+
 ### `igloo fallback`
 
 Open a sandbox on the host with the same `/workspace` and `/root`, for when the VM will not boot.

@@ -112,6 +112,11 @@ const listBoots = (
     Effect.orElseSucceed(() => []),
   )
 
+/** `listBoots`, for a reader of what is in them. */
+export const boots = Effect.fnUntraced(function* (logsRoot: string) {
+  return yield* listBoots(yield* FileSystem.FileSystem, logsRoot)
+})
+
 /** How the newest launch on record ended, and when. */
 export type LastLaunch =
   | {
@@ -164,8 +169,8 @@ const prune = Effect.fnUntraced(function* (
   keep: number,
   keeping: string,
 ) {
-  const boots = (yield* listBoots(fs, logsRoot)).filter(name => name !== keeping)
-  for (const name of boots.slice(0, Math.max(0, boots.length - keep + 1))) {
+  const others = (yield* listBoots(fs, logsRoot)).filter(name => name !== keeping)
+  for (const name of others.slice(0, Math.max(0, others.length - keep + 1))) {
     yield* fs.remove(path.join(logsRoot, name), { recursive: true }).pipe(Effect.ignore)
   }
 })

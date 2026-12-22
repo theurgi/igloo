@@ -11,6 +11,7 @@ import * as path from 'node:path'
 import packageJson from '../package.json' with { type: 'json' }
 import * as Binaries from './Binaries.ts'
 import * as Broker from './broker.ts'
+import * as BrokerLog from './BrokerLog.ts'
 import * as Config from './Config.ts'
 import * as Evaluation from './Evaluation.ts'
 import * as Fallback from './Fallback.ts'
@@ -686,6 +687,56 @@ const ls = Command.make(
   }),
 ).pipe(Command.withDescription('List the VMs the user manager is running, or every project'))
 
+const follow = Flag.Boolean('follow').pipe(
+  Flag.withAlias('f'),
+  Flag.withDescription('Go on to what is written next, across a restarted broker and a new boot'),
+  Flag.withDefault(false),
+)
+const onlyRefused = Flag.Boolean('refused').pipe(
+  Flag.withDescription('Only what the broker refused: the events deny and tunnel-deny'),
+  Flag.withDefault(false),
+)
+const events = Flag.Literals('event', BrokerLog.EVENTS).pipe(
+  Flag.withDescription('Only this event, by its name in the log; may repeat'),
+  Flag.atLeast(0),
+)
+const hosts = Flag.String('host').pipe(
+  Flag.withDescription('Only what was asked of this host or one beneath it; may repeat'),
+  Flag.atLeast(0),
+)
+const credentials = Flag.String('credential').pipe(
+  Flag.withDescription('Only requests made with this credential, by its name; may repeat'),
+  Flag.atLeast(0),
+)
+
+/**
+ * Like `down`, this reads no configuration: a VM that will not start is one of
+ * the reasons to be reading its log.
+ */
+const log = Command.make(
+  'log',
+  { credentials, events, follow, hosts, refused: onlyRefused },
+  Effect.fn(function* (config) {
+    const project = yield* projectFor(yield* igloo)
+    // A reader that has seen enough, `head` or a pager, closes the pipe. That
+    // is the end of the command and not a failure of it.
+    yield* Effect.sync(() =>
+      process.stdout.on('error', (error: NodeJS.ErrnoException) => {
+        process.exit(error.code === 'EPIPE' ? 0 : 1)
+      }),
+    )
+    const entryOf = BrokerLog.reader()
+    yield* BrokerLog.read(project.logDir, config.follow, line =>
+      Effect.sync(() => {
+        const entry = entryOf(line)
+        if (BrokerLog.matches(config, entry)) process.stdout.write(`${BrokerLog.render(entry)}\n`)
+      }),
+    )
+  }),
+).pipe(
+  Command.withDescription("Show the broker's log: what the guest asked for, and what was refused"),
+)
+
 const profileName = Argument.String('name').pipe(
   Argument.withDescription(
     'A profile by name, as `up` composes them here: igloo’s, the user layer’s, or this project’s',
@@ -799,7 +850,19 @@ const profile = Command.make('profile').pipe(
 // not have. The exit status is still the runtime's: 1 on a failure, 130 on an
 // interrupt.
 igloo.pipe(
-  Command.withSubcommands([init, up, attach, restart, fallback, down, ls, profile, doctor, report]),
+  Command.withSubcommands([
+    init,
+    up,
+    attach,
+    restart,
+    fallback,
+    down,
+    ls,
+    log,
+    profile,
+    doctor,
+    report,
+  ]),
   Command.run({ version: packageJson.version }),
   // oxlint-disable-next-line effecttsgo/strict-effect-provide -- the entry point
   Effect.provide(BunServices.layer),
