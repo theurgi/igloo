@@ -482,7 +482,10 @@ describe('a profile, from its definition to the broker', () => {
     const composed = Result.getOrThrow(
       Config.compose({
         igloo: shipped(),
-        project: { path: `${root}/igloo-policy.nix`, values: layers.project },
+        project: {
+          path: `${root}/igloo-policy.nix`,
+          values: { network: 'restricted', ...layers.project },
+        },
         projectAliases: [],
         projectRoot: root,
         user:

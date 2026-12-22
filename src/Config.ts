@@ -240,9 +240,8 @@ export interface UpstreamProxySetting {
 /**
  * What a VM gets with no configuration at all.
  *
- * `network` is `"internet"` because a VM is there to run a coding agent, for
- * which "cannot reach an API" is the wrong default, and `"none"` is one line
- * away. `mem` and `vcpu` match `mkRunner`'s own defaults, repeated here
+ * `network` is `"none"`, so that what a VM reaches is always something a
+ * person wrote down. `mem` and `vcpu` match `mkRunner`'s own defaults, repeated here
  * because the host passes both explicitly, so that the generated flake is a
  * complete record of what a VM was launched with.
  */
@@ -251,7 +250,7 @@ const coreDefaults = {
   disk: undefined,
   mem: 4096,
   modelServers: [],
-  network: 'internet',
+  network: 'none',
   ports: [],
   secrets: [],
   tunnel: [],
@@ -1401,17 +1400,10 @@ export const compose = (layers: Layers): Result.Result<Composed, ConfigError> =>
       )
     }
 
-    // A ceiling with no default beside it *is* the default: reading "my ceiling
-    // is none" as "default to internet until a project asks otherwise" would be the
-    // one surprise a ceiling exists to rule out. An explicit request still
-    // decides, because that is what the ceiling bounds.
-    const base =
-      preferred ??
-      (ceiling !== undefined && rank(coreDefaults.network) > rank(ceiling)
-        ? ceiling
-        : coreDefaults.network)
-
-    const network = requested ?? base
+    // A ceiling is a bound and not a choice: with nothing chosen under it, a VM
+    // gets the default, which is below every ceiling.
+    const chosen = requested ?? preferred
+    const network = chosen ?? coreDefaults.network
 
     // Deny by default, and the ceiling is the whole of what may be asked for: a
     // project reaches exactly what it lists, an absent ceiling is an empty one,
@@ -1516,23 +1508,37 @@ export const compose = (layers: Layers): Result.Result<Composed, ConfigError> =>
     // than dropped: dropping it is how someone believes a VM can reach a
     // destination, or holds a credential, that it cannot.
     const where = project?.path ?? userPath
+    const reachesNothing =
+      chosen === undefined
+        ? 'nothing sets `network`, and a VM reaches nothing until something does'
+        : '`network = "none"` reaches nothing'
     if (network === 'none' && asked.length > 0) {
       return yield* bad(
-        `${where}: \`tunnel\` lists destinations, but \`network = "none"\` reaches nothing. Use \`network = "restricted"\` to reach only those.`,
+        `${where}: \`tunnel\` lists destinations, but ${reachesNothing}. Use \`network = "restricted"\` to reach only those.`,
       )
     }
     const brokeredUnderNone = secrets.find(secret => secret.mode === 'broker')
     if (network === 'none' && brokeredUnderNone !== undefined) {
       return yield* bad(
-        `${where}: ${brokeredUnderNone.name} is brokered, which reaches its upstream on this VM's behalf, but \`network = "none"\` reaches nothing. Use \`network = "restricted"\` to reach only what its grant allows.`,
+        `${where}: ${brokeredUnderNone.name} is brokered, which reaches its upstream on this VM's behalf, but ${reachesNothing}. Use \`network = "restricted"\` to reach only what its grant allows.`,
       )
     }
     const servedUnderNone = modelServers[0]
     if (network === 'none' && servedUnderNone !== undefined) {
       return yield* bad(
-        `${where}: \`modelServers.${servedUnderNone.name}\` is reached through the broker, but \`network = "none"\` reaches nothing. Use \`network = "restricted"\` with no \`tunnel\` to reach the model server and nothing else.`,
+        `${where}: \`modelServers.${servedUnderNone.name}\` is reached through the broker, but ${reachesNothing}. Use \`network = "restricted"\` with no \`tunnel\` to reach the model server and nothing else.`,
       )
     }
+
+    // The default, which nobody chose: said, because the way someone finds it
+    // out otherwise is a tool in the guest failing with a network error. Silent
+    // for a `none` that was written, and where the ceiling allows nothing else.
+    const unchosen =
+      chosen === undefined && ceiling !== 'none' && layers.projectRoot !== undefined
+        ? [
+            `this VM reaches no network, because nothing sets \`network\`. To let it ${ceiling === 'restricted' ? 'reach the destinations you list' : 'reach any public site'}, add \`network = "${ceiling ?? 'internet'}";\` to ${projectLayer(layers.projectRoot).policy}, or to ${layers.userPolicyName} for every project. \`network = "none";\` keeps it as it is, without this note`,
+          ]
+        : []
 
     // A VM with no grant and no destination is `none` wearing another word, and
     // the way someone finds that out otherwise is a build that works and an
@@ -1566,7 +1572,7 @@ export const compose = (layers: Layers): Result.Result<Composed, ConfigError> =>
         : yield* readPorts(project.path, 'ports', project.values['ports'])
 
     return {
-      notes: [...quiet, ...unused],
+      notes: [...unchosen, ...quiet, ...unused],
       policy: {
         brokerMem,
         disk,

@@ -51,6 +51,10 @@ type Input = Parameters<typeof layers>[0]
 const composed = (input: Input): Config.Policy =>
   Result.getOrThrow(Config.compose(layers(input))).policy
 
+/** `composed`, for a user layer that lets a VM reach the network, which one with a brokered credential has to. */
+const online = (input: Input): Config.Policy =>
+  composed({ ...input, user: { network: 'restricted', ...input.user } })
+
 const notes = (input: Input): readonly string[] =>
   Result.getOrThrow(Config.compose(layers(input))).notes
 
@@ -134,10 +138,10 @@ describe('Config.compose', () => {
       disk: undefined,
       mem: 4096,
       modelServers: [],
-      network: 'internet',
+      network: 'none',
       ports: [],
       secrets: [],
-      tunnel: 'any',
+      tunnel: [],
       upstreamProxy: undefined,
       vcpu: 4,
     })
@@ -151,10 +155,10 @@ describe('Config.compose', () => {
         disk: 20480,
         mem: 8192,
         modelServers: [],
-        network: 'internet',
+        network: 'none',
         ports: [],
         secrets: [],
-        tunnel: 'any',
+        tunnel: [],
         upstreamProxy: undefined,
         vcpu: 8,
       },
@@ -182,10 +186,57 @@ describe('Config.compose', () => {
     )
   })
 
-  it('takes a ceiling with no default beside it as the default', () => {
-    // Reading "my ceiling is none" as "default to internet until a project says
-    // otherwise" would be the one surprise a ceiling exists to rule out.
-    assert.strictEqual(composed({ user: { networkCeiling: 'none' } }).network, 'none')
+  it('reaches nothing under a ceiling alone, which bounds a choice and is not one', () => {
+    for (const networkCeiling of ['none', 'restricted', 'internet']) {
+      const policy = composed({ project: {}, user: { networkCeiling } })
+      assert.strictEqual(policy.network, 'none', networkCeiling)
+      assert.deepStrictEqual(policy.tunnel, [], networkCeiling)
+    }
+  })
+
+  it('takes the network from whichever layer sets it', () => {
+    assert.strictEqual(composed({ project: { network: 'internet' } }).tunnel, 'any')
+    assert.strictEqual(composed({ project: {}, user: { network: 'internet' } }).tunnel, 'any')
+  })
+
+  it('says how to let a VM reach the network when nothing chose, and only then', () => {
+    const [said, ...others] = notes({ project: {} })
+    assert.deepStrictEqual(others, [])
+    assert.include(said, 'network = "internet";')
+    assert.include(said, projectPolicyPath)
+    assert.include(said, userPolicyName)
+    // A project with no policy file is where this matters most.
+    const bare = Config.compose({ ...layers({}), projectRoot })
+    assert.deepStrictEqual(Result.getOrThrow(bare).notes, [said ?? ''])
+    // Never a line the ceiling would refuse.
+    const [bounded] = notes({ project: {}, user: { networkCeiling: 'restricted' } })
+    assert.include(bounded, 'network = "restricted";')
+    assert.notInclude(bounded, 'internet')
+
+    for (const chosen of [
+      { project: { network: 'none' } },
+      { project: {}, user: { network: 'none' } },
+      { project: {}, user: { network: 'internet' } },
+      { project: {}, user: { networkCeiling: 'none' } },
+    ]) {
+      assert.deepStrictEqual(notes(chosen), [])
+    }
+  })
+
+  it('refuses what needs a network where nothing chose one, and says that is why', () => {
+    const message = refused({
+      project: { tunnel: ['pypi.org'] },
+      user: { tunnelCeiling: ['pypi.org'] },
+    })
+    assert.include(message, 'nothing sets `network`')
+    assert.include(message, 'network = "restricted"')
+    assert.include(
+      refused({
+        project: { network: 'none', tunnel: ['pypi.org'] },
+        user: { tunnelCeiling: ['pypi.org'] },
+      }),
+      '`network = "none"` reaches nothing',
+    )
   })
 
   it('refuses a user default above the same file’s ceiling', () => {
@@ -197,7 +248,11 @@ describe('Config.compose', () => {
 
   it('accepts restricted, as a mode and as a ceiling', () => {
     assert.strictEqual(composed({ user: { network: 'restricted' } }).network, 'restricted')
-    assert.strictEqual(composed({ user: { networkCeiling: 'restricted' } }).network, 'restricted')
+    assert.strictEqual(
+      composed({ project: { network: 'restricted' }, user: { networkCeiling: 'restricted' } })
+        .network,
+      'restricted',
+    )
     assert.strictEqual(composed({ project: { network: 'restricted' } }).network, 'restricted')
   })
 
@@ -346,7 +401,7 @@ describe('Config.resolve', () => {
         })
 
         assert.deepStrictEqual(config.content, [])
-        assert.deepStrictEqual(config.policy.network, 'internet')
+        assert.deepStrictEqual(config.policy.network, 'none')
         // A project with no configuration pays no `nix eval` for it.
         assert.isFalse(yield* fs.exists(log))
       }),
@@ -693,7 +748,7 @@ describe('Config.compose: secrets', () => {
     // The two modes differ in what they expose — brokered stays on the host,
     // delivered goes inside a VM the agent has root on — so the launch path
     // reads this to decide which of the two mechanisms a credential gets.
-    const policy = composed({
+    const policy = online({
       project: {},
       user: declared({
         allow: ['graphql'],
@@ -808,7 +863,7 @@ describe('Config.compose: grants', () => {
 
   /** The grant `over` comes to, on the user layer's github credential. */
   const githubGrant = (over: Record<string, unknown> = {}) => {
-    const [secret] = composed({ project: {}, user: brokered(over) }).secrets
+    const [secret] = online({ project: {}, user: brokered(over) }).secrets
     return secret?.mode === 'broker' ? secret.grant : undefined
   }
 
@@ -1077,7 +1132,7 @@ describe('Config.compose: grants', () => {
   })
 
   it('carries a model grant through as the rules of the sets it chose, and where they are', () => {
-    const [secret] = composed({ project: {}, user: calling() }).secrets
+    const [secret] = online({ project: {}, user: calling() }).secrets
     assert.deepStrictEqual(secret?.mode === 'broker' ? secret.grant : undefined, {
       definedBy: 'igloo',
       hosts: {
@@ -1156,7 +1211,7 @@ describe('Config.compose: grants', () => {
   })
 
   it('takes one credential for each profile', () => {
-    const policy = composed({
+    const policy = online({
       project: {
         secrets: {
           OPENROUTER: {
@@ -1210,7 +1265,7 @@ describe('Config.compose: grants', () => {
   })
 
   it('sends a runpod grant only the sets it chose, at the hosts they reach', () => {
-    const [secret] = composed({ project: driving() }).secrets
+    const [secret] = online({ project: driving() }).secrets
     const grant = secret?.mode === 'broker' ? secret.grant : undefined
     assert.isTrue(grant !== undefined && 'hosts' in grant)
     if (grant === undefined || !('hosts' in grant)) return
@@ -1261,7 +1316,7 @@ describe('Config.compose: tunnel destinations', () => {
   })
 
   it('gives internet any public name, and says a list there decides nothing', () => {
-    const input = { project: { tunnel: ['pypi.org'] }, user: ceiling }
+    const input = { project: { network: 'internet', tunnel: ['pypi.org'] }, user: ceiling }
     assert.strictEqual(composed(input).tunnel, 'any')
     assert.isTrue(notes(input).some(note => note.includes('has no effect')))
   })
@@ -1368,13 +1423,13 @@ describe('Config.compose: modelServers', () => {
   })
 
   it('gives a project the server its own layer declares', () => {
-    assert.deepStrictEqual(composed({ project: ownServer() }).modelServers, [
+    assert.deepStrictEqual(online({ project: ownServer() }).modelServers, [
       { layer: 'project', name: 'llama-swap', port: 8080 },
     ])
   })
 
   it('gives a project a server the user layer lists it in, and no other project', () => {
-    assert.deepStrictEqual(composed({ project: {}, user: sharedServer() }).modelServers, [
+    assert.deepStrictEqual(online({ project: {}, user: sharedServer() }).modelServers, [
       { layer: 'user', name: 'llama-swap', port: 8080 },
     ])
     assert.isEmpty(
@@ -1383,7 +1438,7 @@ describe('Config.compose: modelServers', () => {
     )
     const link = '/home/you/link/api'
     assert.lengthOf(
-      composed({ aliases: [link], project: {}, user: sharedServer({ projects: [link] }) })
+      online({ aliases: [link], project: {}, user: sharedServer({ projects: [link] }) })
         .modelServers,
       1,
     )
@@ -1391,7 +1446,7 @@ describe('Config.compose: modelServers', () => {
 
   it('reads a key from where a secret’s value may be read, and nowhere else', () => {
     assert.deepStrictEqual(
-      composed({ project: ownServer({ key: { file: '/run/secrets/llama-key' } }) }).modelServers,
+      online({ project: ownServer({ key: { file: '/run/secrets/llama-key' } }) }).modelServers,
       [
         {
           key: { _tag: 'File', path: '/run/secrets/llama-key' },
@@ -1416,10 +1471,10 @@ describe('Config.compose: modelServers', () => {
 
   it('reads the models a call may name, in either layer', () => {
     const models = ['Qwen3.5-0.8B', 'Qwen3.5-2B']
-    assert.deepStrictEqual(composed({ project: ownServer({ models }) }).modelServers, [
+    assert.deepStrictEqual(online({ project: ownServer({ models }) }).modelServers, [
       { layer: 'project', models, name: 'llama-swap', port: 8080 },
     ])
-    assert.deepStrictEqual(composed({ project: {}, user: sharedServer({ models }) }).modelServers, [
+    assert.deepStrictEqual(online({ project: {}, user: sharedServer({ models }) }).modelServers, [
       { layer: 'user', models, name: 'llama-swap', port: 8080 },
     ])
   })
@@ -1553,7 +1608,7 @@ const grantNamed = (policy: Config.Policy, name: string) => {
 describe('Config.compose, on profiles', () => {
   it('grants a project’s own profile to its own credential, with some of its sets', () => {
     const grant = grantNamed(
-      composed({
+      online({
         project: {
           profiles: { example: exampleProfile() },
           secrets: { EXAMPLE: granting('example', ['read'], ['api.example.com']) },
@@ -1577,7 +1632,7 @@ describe('Config.compose, on profiles', () => {
 
   it('grants a user layer profile to a project’s credential, and to one the user layer shares', () => {
     const user = { profiles: { example: exampleProfile() } }
-    const asked = composed({
+    const asked = online({
       project: {
         secrets: {
           EXAMPLE: granting('example', ['write'], ['uploads.example.com', 'API.example.com']),
@@ -1590,7 +1645,7 @@ describe('Config.compose, on profiles', () => {
       'uploads.example.com',
     ])
     assert.strictEqual(grantNamed(asked, 'EXAMPLE')?.definedBy, 'user')
-    const shared = composed({
+    const shared = online({
       project: {},
       user: {
         ...user,
@@ -1603,7 +1658,7 @@ describe('Config.compose, on profiles', () => {
   })
 
   it('lets the user layer replace one of igloo’s, and grants the replacement', () => {
-    const replaced = composed({
+    const replaced = online({
       project: { secrets: { RUNPOD: granting('runpod', ['read'], ['api.example.com']) } },
       user: { profiles: { runpod: exampleProfile() } },
     })
@@ -1816,7 +1871,7 @@ describe('Config.compose, on a profile’s definition', () => {
         },
       },
     }
-    const grant = grantNamed(composed({ project }), 'EXAMPLE')
+    const grant = grantNamed(online({ project }), 'EXAMPLE')
     assert.deepStrictEqual(grant?.repository, { ignoreCase: true, segments: 2 })
     assert.deepStrictEqual(grant?.repos, { 'you/api': ['fetch', 'write'] })
     assert.deepStrictEqual(grant?.hosts['uploads.example.com']?.allow, [
@@ -2031,7 +2086,7 @@ describe('Config.compose, on a profile’s definition', () => {
         },
       },
     }
-    const grant = grantNamed(composed({ project }), 'EXAMPLE')
+    const grant = grantNamed(online({ project }), 'EXAMPLE')
     assert.deepStrictEqual(grant?.hosts['api.example.com']?.allow, [
       {
         mcp: { prompts: [], resources: [], tools: ['get-pod'] },
@@ -2109,9 +2164,7 @@ describe('Config.compose, on a profile under a restricted ceiling', () => {
   const project = { secrets: { EXAMPLE: granting('example', ['read'], ['api.example.com']) } }
 
   it('takes a profile whose hosts the ceiling lists', () => {
-    assert.isDefined(
-      grantNamed(composed({ project, user: ceiling(['api.example.com']) }), 'EXAMPLE'),
-    )
+    assert.isDefined(grantNamed(online({ project, user: ceiling(['api.example.com']) }), 'EXAMPLE'))
   })
 
   it('refuses one whose host it does not, naming both files', () => {
@@ -2129,7 +2182,7 @@ describe('Config.compose, on a profile under a restricted ceiling', () => {
       },
     }
     assert.strictEqual(
-      grantNamed(composed({ project: runpod, user: { networkCeiling: 'restricted' } }), 'RUNPOD')
+      grantNamed(online({ project: runpod, user: { networkCeiling: 'restricted' } }), 'RUNPOD')
         ?.definedBy,
       'igloo',
     )

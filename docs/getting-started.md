@@ -7,13 +7,16 @@ This page assumes igloo is [installed](install.md) and `igloo doctor` passes.
 ```sh
 igloo init ~/projects/demo
 cd ~/projects/demo
+echo '{ network = "internet"; }' > igloo-policy.nix
 igloo up
 igloo attach
 ```
 
-`init` creates the project. `up` builds the VM and boots it. The first build takes minutes on a cold
-store, and later ones reuse what is already built. `attach` opens a shell in the VM, landing in
-`/workspace`. Leaving the shell leaves the VM running. From the project directory on the host:
+`init` creates the project. The `echo` writes its policy, which lets the VM reach any public site.
+Without it the VM reaches nothing, and [Network](network.md#network-modes) has what lies between.
+`up` builds the VM and boots it. The first build takes minutes on a cold store, and later ones reuse
+what is already built. `attach` opens a shell in the VM, landing in `/workspace`. Leaving the shell
+leaves the VM running. From the project directory on the host:
 
 ```sh
 igloo ls     # what is running, and how much memory each VM holds; --all adds stopped projects
