@@ -8,6 +8,23 @@ import { Cause, Option, Predicate, Runtime } from 'effect'
 /** Stands in for any value a running VM did not report. */
 export const missing = '-'
 
+/**
+ * A line without what a terminal would act on: each escape sequence whole, from
+ * a string one such as systemd's OSC 3008 context to one of a single character
+ * such as its reset, `ESC c`, and any other control character but a tab and a
+ * newline. For text igloo did not write: a console's, whose colour codes are
+ * noise in a report, or a name someone else chose.
+ */
+export const printable = (line: string): string =>
+  line.replaceAll(
+    // oxlint-disable-next-line no-control-regex -- control characters are what this removes
+    /\u001b[\]PX^_][^\u0007\u001b]*(?:\u0007|\u001b\\)?|\u001b\[[0-?]*[ -/]*[@-~]|\u001b[ -/]*[0-~]|[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g,
+    '',
+  )
+
+/** Text for one cell of a table, or one line: `printable`, on a single line. */
+export const cell = (text: string): string => printable(text).replaceAll(/[\t\n]/g, ' ')
+
 const UNITS = ['B', 'K', 'M', 'G', 'T'] as const
 
 /**
@@ -79,8 +96,8 @@ export const table = (headers: readonly string[], rows: readonly (readonly strin
   )
   const line = (cells: readonly string[]): string =>
     cells
-      .map((cell, column) =>
-        column === cells.length - 1 ? cell : cell.padEnd(widths[column] ?? 0),
+      .map((text, column) =>
+        column === cells.length - 1 ? text : text.padEnd(widths[column] ?? 0),
       )
       .join('  ')
   return [line(headers), ...rows.map(line)].join('\n')

@@ -17,6 +17,12 @@ const MARKER = '.igloo/project.json'
  */
 export const Marker = Schema.Struct({
   createdAt: Schema.String,
+  /**
+   * The set of templates `init` wrote, by name, or `null` for none. Absent
+   * from a marker older than this field. Never the values given as `--set`,
+   * any of which may be private.
+   */
+  template: Schema.optionalKey(Schema.NullOr(Schema.String)),
   version: Schema.Literal(1),
 })
 
@@ -193,6 +199,26 @@ export const refuseLinkedShares = Effect.fnUntraced(function* (project: Project)
   }
 })
 
+/** A project, with what its marker says. */
+export interface Opened {
+  readonly marker: typeof Marker.Type
+  readonly project: Project
+}
+
+/**
+ * The project whose canonical root is `root` itself, or `undefined` for a
+ * directory with no marker. Refused where igloo runs none: inside another
+ * project's shares, or with a marker that is not one.
+ */
+export const open = Effect.fnUntraced(function* (root: string) {
+  const fs = yield* FileSystem.FileSystem
+  const markerPath = path.join(root, MARKER)
+  if (!(yield* fs.exists(markerPath).pipe(Effect.orElseSucceed(() => false)))) return undefined
+  yield* refuseNested(root)
+  const opened: Opened = { marker: yield* readMarker(markerPath), project: forRoot(root) }
+  return opened
+})
+
 /**
  * Walk up from `startDir` for the marker, so the commands work from any
  * subdirectory of a project the way `git` does.
@@ -221,12 +247,8 @@ export const findIfAny = Effect.fnUntraced(function* (startDir: string) {
   let previous = ''
 
   while (current !== previous) {
-    const markerPath = path.join(current, MARKER)
-    if (yield* fs.exists(markerPath).pipe(Effect.orElseSucceed(() => false))) {
-      yield* refuseNested(current)
-      yield* readMarker(markerPath)
-      return forRoot(current)
-    }
+    const opened = yield* open(current)
+    if (opened !== undefined) return opened.project
     previous = current
     current = path.dirname(current)
   }
@@ -307,6 +329,7 @@ export const init = Effect.fnUntraced(function* (
   if (created) {
     const marker = yield* Schema.encodeEffect(MarkerJson)({
       createdAt: DateTime.formatIso(yield* DateTime.now),
+      template: planned.kind === 'set' ? planned.name : null,
       version: 1,
     }).pipe(Effect.mapError(() => new ProjectError({ message: 'cannot encode the marker' })))
     yield* fs

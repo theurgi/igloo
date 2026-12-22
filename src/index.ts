@@ -2,7 +2,7 @@
 import type { VmSpec } from './Vm.ts'
 
 import { BunRuntime, BunServices } from '@effect/platform-bun'
-import { Effect, FileSystem, Option, Result } from 'effect'
+import { Clock, Effect, FileSystem, Option, Result } from 'effect'
 import { Argument, Command, Flag } from 'effect/unstable/cli'
 import { ChildProcess, ChildProcessSpawner } from 'effect/unstable/process'
 import { availableParallelism, hostname } from 'node:os'
@@ -21,6 +21,7 @@ import * as Preflight from './Preflight.ts'
 import * as ProfileCheck from './ProfileCheck.ts'
 import * as Profiles from './Profiles.ts'
 import * as Project from './Project.ts'
+import * as Projects from './Projects.ts'
 import * as Report from './Report.ts'
 import * as Spec from './Spec.ts'
 import * as Templates from './Templates.ts'
@@ -582,9 +583,49 @@ const down = Command.make(
 // No `-v` alias: the runtime already claims it for `--version`, and the two
 // would be indistinguishable in help output.
 const verbose = Flag.Boolean('verbose').pipe(
-  Flag.withDescription('Also show the CID, slice and runtime directory'),
+  Flag.withDescription(
+    "Also show the CID, slice and runtime directory; with --all, how each project's files compare with its templates",
+  ),
   Flag.withDefault(false),
 )
+
+const everyProject = Flag.Boolean('all').pipe(
+  Flag.withDescription(
+    'List every project under programs.igloo.projectRoots, stopped ones included',
+  ),
+  Flag.withDefault(false),
+)
+
+/**
+ * `ls --all`: the projects there are, rather than the VMs that are running. It
+ * evaluates nothing, so whether a VM's configuration has moved on, which takes
+ * reading the policy files, is left to `up`.
+ */
+const lsAll = Effect.fnUntraced(function* (detailed: boolean) {
+  const under = yield* Projects.roots(userLayerDir)
+  const { projects, unread } = yield* Projects.list({
+    templatesDir: userLayerDir === undefined ? undefined : Templates.dirIn(userLayerDir),
+    under: under ?? [],
+    vms: yield* Vm.list(bins),
+  })
+  const now = yield* Clock.currentTimeMillis
+  const listed = detailed ? Projects.files(projects) : ''
+  const said = [
+    ...(under === undefined
+      ? [
+          'only running VMs are listed: programs.igloo.projectRoots names the directories your projects are in',
+        ]
+      : []),
+    ...unread.map(missed => `cannot read ${missed}, which programs.igloo.projectRoots names`),
+    ...projects.flatMap(project => (project.problem === undefined ? [] : [project.problem])),
+    ...(projects.length === 0 ? ['no projects found'] : []),
+  ]
+  yield* Effect.sync(() => {
+    if (projects.length > 0) process.stdout.write(`${Projects.table(projects, now)}\n`)
+    if (listed !== '') process.stdout.write(`\n${listed}\n`)
+    for (const line of said) process.stderr.write(`igloo: ${Format.cell(line)}\n`)
+  })
+})
 
 /**
  * Memory is a column rather than a `--verbose` detail on purpose: a VM nothing
@@ -597,8 +638,12 @@ const verbose = Flag.Boolean('verbose').pipe(
  */
 const ls = Command.make(
   'ls',
-  { verbose },
+  { all: everyProject, verbose },
   Effect.fn(function* (config) {
+    if (config.all) {
+      yield* lsAll(config.verbose)
+      return
+    }
     const vms = yield* Vm.list(bins)
     if (vms.length === 0) {
       yield* Effect.sync(() => process.stderr.write('igloo: no VMs running\n'))
@@ -639,7 +684,7 @@ const ls = Command.make(
       )
     }
   }),
-).pipe(Command.withDescription('List the VMs the user manager is running'))
+).pipe(Command.withDescription('List the VMs the user manager is running, or every project'))
 
 const profileName = Argument.String('name').pipe(
   Argument.withDescription(

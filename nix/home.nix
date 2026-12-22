@@ -120,6 +120,15 @@ let
       dir
   ) cfg.templates;
 
+  # Absolute, since a layer is read by an `igloo` run from anywhere.
+  projectRoots = map (
+    root:
+    if root == "~" || lib.hasPrefix "~/" root then
+      config.home.homeDirectory + lib.removePrefix "~" root
+    else
+      root
+  ) cfg.projectRoots;
+
   # The same two names a project's layer uses, in one directory, so a
   # layer reads the same whichever of the two it is. The templates are
   # the user layer's alone, a directory per set under `templates/`: a
@@ -135,6 +144,10 @@ let
         path = policyFile;
       }
     ]
+    ++ lib.optional (projectRoots != [ ]) {
+      name = "project-roots.json";
+      path = pkgs.writeText "igloo-project-roots.json" (builtins.toJSON projectRoots);
+    }
     ++ lib.mapAttrsToList (name: dir: {
       name = "templates/${name}";
       path = dir;
@@ -232,6 +245,21 @@ in
         configuration knows, such as a package's path. A name is made of
         letters, digits, `_`, `.` and `-`, and starts with a letter, a
         digit or `_`.
+      '';
+    };
+
+    projectRoots = lib.mkOption {
+      # A string and not a path: a path written to the layer would be
+      # copied into the store, projects and all.
+      type = lib.types.listOf (lib.types.strMatching "/.*|~(/.*)?");
+      default = [ ];
+      example = [ "~/projects" ];
+      description = ''
+        The directories your projects are in, for `igloo ls --all` to
+        list the projects directly under each, stopped ones included.
+        Strings, each an absolute path or one starting with `~/`. A
+        project anywhere else works as it does here, and is listed while
+        its VM is running.
       '';
     };
 

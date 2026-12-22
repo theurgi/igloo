@@ -16,7 +16,7 @@ store, and later ones reuse what is already built. `attach` opens a shell in the
 `/workspace`. Leaving the shell leaves the VM running. From the project directory on the host:
 
 ```sh
-igloo ls     # what is running, and how much memory each VM holds
+igloo ls     # what is running, and how much memory each VM holds; --all adds stopped projects
 igloo down   # power this project's VM off
 ```
 
@@ -182,7 +182,7 @@ killed. Credential values held for the VM on the host are removed at the same ti
 `--all` stops every VM your user manager is running, concurrently, including ones whose project
 directory has since moved or been deleted.
 
-### `igloo ls [--verbose]`
+### `igloo ls [--all] [--verbose]`
 
 List the VMs your user manager is running, with their status, uptime, memory, broker and project
 root. Status is `running`, `starting`, or `broken`. A broken VM is a half-started one: its virtio-fs
@@ -193,6 +193,30 @@ often it has been restarted, and how many of the VM's processes were killed for 
 [Troubleshooting](troubleshooting.md#when-the-broker-is-killed).
 
 `--verbose` adds each VM's CID, systemd slice and runtime directory.
+
+`--all` lists projects instead, stopped ones included: those directly under each directory
+[`programs.igloo.projectRoots`](configuration.md#project-roots) names, and any other whose VM is
+running, marked as outside them.
+
+```
+$ igloo ls --all
+NAME   STATUS   LAST LAUNCH      DISK  TEMPLATES                   PROJECT
+atlas  running  3h 12m ago       4.1G  default: 3 same, 1 differs  /home/you/projects/atlas
+notes  stopped  never            -     default: 4 same             /home/you/projects/notes
+parse  stopped  12d 4h ago       812M  rust: 5 same                /home/you/projects/parse
+```
+
+- **`LAST LAUNCH`** is when the newest launch on record began, with `failure` or `interrupted` if it
+  ended that way. `unfinished` is one still going, or killed before it could say how it ended.
+- **`DISK`** is what the VM's disk takes on the host, which is less than the size it was given.
+- **`TEMPLATES`** compares the project's files with the set of templates it was made from, as the
+  set is now. A file is the `same`, `differs`, is `missing`, or is `not checked`, for a template
+  that takes a value given as `--set`, which igloo does not keep. A file differs whether the project
+  changed it or the template did.
+
+`--all --verbose` adds a line for each file. The listing only reads: a template is still written
+once, by `init`. It evaluates nothing, so it does not say whether a running VM's configuration has
+changed; `igloo up` in the project does.
 
 ### `igloo fallback`
 

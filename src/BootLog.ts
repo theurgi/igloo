@@ -1,4 +1,4 @@
-import { Cause, Clock, DateTime, Effect, Exit, FileSystem, Random, Schema } from 'effect'
+import { Cause, Clock, DateTime, Effect, Exit, FileSystem, Option, Random, Schema } from 'effect'
 import * as path from 'node:path'
 
 export class BootLogError extends Schema.TaggedError<BootLogError>()('BootLogError', {
@@ -111,6 +111,41 @@ const listBoots = (
     Effect.map(entries => entries.filter(entry => /^\d{4}-/.test(entry)).toSorted()),
     Effect.orElseSucceed(() => []),
   )
+
+/** How the newest launch on record ended, and when. */
+export type LastLaunch =
+  | {
+      readonly at: number
+      readonly kind: 'ended'
+      readonly outcome: (typeof Summary.Type)['outcome']
+    }
+  /** It is still going, or was killed before it could say how it ended. */
+  | { readonly kind: 'unfinished' }
+  | { readonly kind: 'never' }
+
+/** What a trail has in it when `igloo fallback` opened it, which is no launch. */
+const FALLBACK = /"(?:event|name)":"sandbox"/
+
+/**
+ * The newest launch recorded under `logsRoot`. Each `igloo fallback` session
+ * has a record there too, and is passed over.
+ */
+export const lastLaunch = Effect.fnUntraced(function* (logsRoot: string) {
+  const fs = yield* FileSystem.FileSystem
+  for (const id of (yield* listBoots(fs, logsRoot)).toReversed()) {
+    const trail = yield* fs
+      .readFileString(path.join(logsRoot, id, 'boot.jsonl'))
+      .pipe(Effect.orElseSucceed(() => ''))
+    if (FALLBACK.test(trail)) continue
+    const summary = yield* fs
+      .readFileString(path.join(logsRoot, id, 'boot.json'))
+      .pipe(Effect.flatMap(Schema.decodeEffect(SummaryJson)), Effect.option)
+    if (Option.isNone(summary)) return { kind: 'unfinished' } satisfies LastLaunch
+    const at = Date.parse(summary.value.startedAt)
+    return { at, kind: 'ended', outcome: summary.value.outcome } satisfies LastLaunch
+  }
+  return { kind: 'never' } satisfies LastLaunch
+})
 
 /**
  * Drop the oldest boot directories, keeping `keep` of them.
