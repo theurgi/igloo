@@ -245,7 +245,7 @@ upgrade that moves them, download them yourself:
 
 ```sh
 https_proxy="http://you:$(pass show proxy)@proxy.example:3128" \
-  nix flake archive github:theurgi/igloo/v0.10.0
+  nix flake archive github:theurgi/igloo/v0.11.0
 ```
 
 **The build is the host's to configure.** `igloo up` hands the build to the Nix daemon, which
