@@ -125,15 +125,15 @@ wrapped with your user layer.
 
 `homeModules.default` installs `igloo` and declares your user layer.
 
-| Option                          | Type             | Default                            |
-| ------------------------------- | ---------------- | ---------------------------------- |
-| `programs.igloo.enable`         | boolean          | `false`                            |
-| `programs.igloo.package`        | package          | `igloo.packages.${system}.default` |
-| `programs.igloo.policy`         | attribute set    | `{ }`                              |
-| `programs.igloo.templates`      | paths by name    | `{ }`                              |
-| `programs.igloo.projectRoots`   | list of strings  | `[ ]`                              |
-| `programs.igloo.guest.modules`  | list of paths    | `[ ]`                              |
-| `programs.igloo.guest.packages` | list of packages | `[ ]`                              |
+| Option                          | Type                             | Default                            |
+| ------------------------------- | -------------------------------- | ---------------------------------- |
+| `programs.igloo.enable`         | boolean                          | `false`                            |
+| `programs.igloo.package`        | package                          | `igloo.packages.${system}.default` |
+| `programs.igloo.policy`         | attribute set                    | `{ }`                              |
+| `programs.igloo.templates`      | paths or lists of paths, by name | `{ }`                              |
+| `programs.igloo.projectRoots`   | list of strings                  | `[ ]`                              |
+| `programs.igloo.guest.modules`  | list of paths                    | `[ ]`                              |
+| `programs.igloo.guest.packages` | list of packages                 | `[ ]`                              |
 
 - **`enable`** installs `igloo`, wrapped with this user's layer.
 - **`package`** is the igloo package to wrap. Changing a setting below rebuilds only the wrapper,
@@ -145,8 +145,9 @@ wrapped with your user layer.
   copied into the world-readable Nix store.
 - **`templates`** are sets of files, each by name, of which `igloo init` writes one into each new
   project: the set `--template` names, or the one named `default`. Each is a directory laid out like
-  a project's root, as a path, or a derivation that builds the directory, and a lone one is the set
-  named `default`. [Templates](configuration.md#templates) describes what goes in them.
+  a project's root, as a path, or a derivation that builds the directory, or a list of these, where
+  a later one's files replace an earlier one's. A lone directory is the set named `default`.
+  [Templates](configuration.md#templates) describes what goes in them.
 - **`projectRoots`** are the directories your projects are in, for `igloo ls --all` to list. See
   [Project roots](configuration.md#project-roots).
 - **`guest.modules`** are NixOS modules for every VM you run, as paths. They are evaluated later,

@@ -4,10 +4,11 @@
 # runner. Each is held to one of three outcomes: refused while
 # evaluating, refused while building, or no effect on the runner at all.
 # One more case disables the guest core, which content may do, and has to
-# leave the core gone and every pin held. And five are the user layer's: a
+# leave the core gone and every pin held. And six are the user layer's: a
 # broker profile it defines once per name, a guest module imported from
 # where it sits, its packages, each under a name a project can leave it
-# out by, and its templates, a directory per set.
+# out by, its templates, a directory per set, and the layers one set is
+# made of.
 {
   guest,
   guestConfig,
@@ -791,7 +792,12 @@ lib.mapAttrs refusedOnEvaluation {
         ];
         merged = layerOf [
           { programs.igloo.templates = ./profiles; }
-          { programs.igloo.templates.rust = rust; }
+          {
+            programs.igloo.templates.rust = [
+              ./profiles
+              rust
+            ];
+          }
         ];
         none = layerOf [ ];
       }
@@ -824,6 +830,114 @@ lib.mapAttrs refusedOnEvaluation {
             exit 1
           fi
         done
+        touch $out
+      '';
+
+  # A set made of layers. A later layer's file or link replaces an earlier
+  # one's, a link by being removed and not by being written through, and a
+  # link stays a link. Modules join their layers, `mkAfter` last. A path
+  # that is a directory in one layer and not in another fails the build.
+  user-layer-template-layers =
+    let
+      templateSet = import ./template-set.nix { inherit lib pkgs; };
+      base = pkgs.runCommandLocal "base" { } ''
+        mkdir -p $out/workspace/shared $out/.vscode
+        echo base > $out/.vscode/settings.json
+        echo base > $out/workspace/CLAUDE.md
+        echo base > $out/workspace/README.md
+        echo base > $out/workspace/shared/base
+        ln -s CLAUDE.md $out/workspace/AGENTS.md
+        ln -s CLAUDE.md $out/workspace/kept
+        ln -s shared $out/workspace/to-directory
+      '';
+      rust = pkgs.runCommandLocal "rust" { } ''
+        mkdir -p $out/workspace/shared
+        echo rust > $out/workspace/AGENTS.md
+        echo rust > $out/workspace/shared/rust
+        echo rust > $out/workspace/to-directory
+        echo rust > "$out/workspace/a name with spaces"
+        ln -s CLAUDE.md $out/workspace/README.md
+      '';
+      host = pkgs.writeTextDir ".vscode/settings.json" "host\n";
+      layersOf =
+        definitions:
+        (homeConfig (map (templates: { programs.igloo = { inherit templates; }; }) definitions))
+        .programs.igloo.templates;
+      # Each has at its path what `base` does not: a file where that has a
+      # directory, and a directory where it has a file or a link.
+      fileOver = pkgs.writeTextDir "workspace/shared" "";
+      directoryOver = pkgs.writeTextDir "workspace/CLAUDE.md/file" "";
+      directoryOverLink = pkgs.writeTextDir "workspace/to-directory/file" "";
+      failed =
+        layer:
+        pkgs.testers.testBuildFailure (
+          templateSet "variant" [
+            base
+            layer
+          ]
+        );
+    in
+    assert lib.assertMsg (
+      layersOf [
+        { default = lib.mkAfter [ host ]; }
+        { default = base; }
+      ] == {
+        default = [
+          base
+          host
+        ];
+      }
+    ) "user-layer-template-layers: a layer given with mkAfter is not the last of its set";
+    assert lib.assertMsg (
+      templateSet "default" [ base ] == base
+    ) "user-layer-template-layers: a set of one layer is not the directory given";
+    pkgs.runCommandLocal "igloo-check-user-layer-template-layers"
+      {
+        set = templateSet "variant" [
+          base
+          rust
+          host
+        ];
+        fileOver = failed fileOver;
+        directoryOver = failed directoryOver;
+        directoryOverLink = failed directoryOverLink;
+        notADirectory = failed (pkgs.writeText "file" "");
+      }
+      ''
+        fail() {
+          echo "user-layer-template-layers: $1" >&2
+          exit 1
+        }
+        holds() {
+          if [ -L "$set/$1" ] || [ "$(cat "$set/$1")" != "$2" ]; then
+            fail "$1 is not the file of the layer $2"
+          fi
+        }
+        leads() {
+          if [ "$(readlink "$set/$1")" != "$2" ]; then fail "$1 is not a link to $2"; fi
+        }
+        refused() {
+          if ! grep -qF -- "programs.igloo.templates.variant: $2" "$1/testBuildFailure.log"; then
+            cat "$1/testBuildFailure.log" >&2
+            fail "the build failed without saying: $2"
+          fi
+        }
+        holds .vscode/settings.json host
+        holds workspace/AGENTS.md rust
+        holds workspace/CLAUDE.md base
+        holds workspace/shared/base base
+        holds workspace/shared/rust rust
+        holds workspace/to-directory rust
+        holds "workspace/a name with spaces" rust
+        leads workspace/README.md CLAUDE.md
+        leads workspace/kept CLAUDE.md
+        if [ "$(ls "$set/workspace/shared" | tr '\n' ' ')" != "base rust " ]; then
+          fail "a file was written through the link to workspace/shared"
+        fi
+        refused "$fileOver" "workspace/shared is a file or a link in one layer"
+        refused "$directoryOver" "workspace/CLAUDE.md is a directory in one layer"
+        refused "$directoryOverLink" "workspace/to-directory is a directory in one layer"
+        refused "$notADirectory" "${builtins.storeDir}"
         touch $out
       '';
 }

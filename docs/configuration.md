@@ -356,14 +356,14 @@ project's value replaces the user layer's, and a project's `null` connects direc
 ## Templates
 
 Templates are the files each of your projects starts with: editor settings, a starter
-`igloo-policy.nix`, the instructions your agents read. You declare them in named sets, a directory
-each, and `igloo init` writes one set into each project it creates:
+`igloo-policy.nix`, the instructions your agents read. You declare them in named sets, each a
+directory or a list of them, and `igloo init` writes one set into each project it creates:
 
 ```nix
 programs.igloo.templates = {
   default = ./igloo/templates/base;
-  rust = ./igloo/templates/rust;
-  no-agents = ./igloo/templates/no-agents;
+  rust = [ ./igloo/templates/base ./igloo/templates/rust ];
+  no-agents = [ ./igloo/templates/base ./igloo/templates/no-agents ];
 };
 ```
 
@@ -379,7 +379,8 @@ A lone directory is the set named `default`, so this declares one set:
 programs.igloo.templates = ./igloo/templates;
 ```
 
-Each set is laid out like a project's root, so each file's path in it is its path in the project:
+Each directory is laid out like a project's root, so each file's path in it is its path in the
+project:
 
 ```
 igloo/templates/base/
@@ -402,14 +403,39 @@ configuration of its own. The `no-agents` set above might hold an `igloo.nix` th
 }
 ```
 
-`init` writes one set, so a file several sets need is in each of them, or is copied into each when
-you build them, as the example under [Values](#values) builds one.
+A set that is a list is made of [layers](#layers), which is how several sets share a file.
 
 A template is written once. From then on the file is the project's, to edit or delete, and a later
 change to the template reaches new projects only.
 
 `igloo ls --all` shows how each project's files
 [compare](getting-started.md#igloo-ls---all---verbose) with the set it was made from.
+
+### Layers
+
+A set can be a list of directories, its layers, and holds the files of all of them. Your
+configuration makes them one directory when it is built, so `igloo init` and `igloo ls --all` see
+one set like any other.
+
+- **A later layer's file replaces an earlier one's** at the same path, and so does a link. The file
+  is replaced whole: nothing is merged inside it.
+- **A link is replaced, not followed.** Where one layer has `AGENTS.md -> CLAUDE.md` and a later one
+  a file `AGENTS.md`, the set holds that file, and `CLAUDE.md` is as it was.
+- **A directory and a file do not replace each other.** A path that is a directory in one layer and
+  a file or a link in another fails the build, which names the set and the path.
+- **A layer cannot remove a file.** If a set needs all of `base` but one file, move that file to a
+  directory of its own, and list it in the sets that want it.
+
+Modules that define the same set join their layers, so one host's configuration can add to a set
+that all of them share:
+
+```nix
+# In the laptop's own module
+programs.igloo.templates.default = lib.mkAfter [ ./igloo/templates/laptop ];
+```
+
+`lib.mkAfter` puts the layer last, so its files win. Without it, the order follows the order your
+modules are imported in, which is easy to change without meaning to.
 
 ### Values
 

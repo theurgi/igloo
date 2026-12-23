@@ -105,20 +105,8 @@ let
   '';
 
   # Each set of templates, by the name `igloo init --template` chooses it
-  # by. A path is copied into the store under a name of its own: under its
-  # basename, a directory such as `.templates` would be refused, since no
-  # store path begins with a dot. Anything else is a derivation or a store
-  # path already.
-  templateSets = lib.mapAttrs (
-    _: dir:
-    if builtins.isPath dir then
-      builtins.path {
-        path = dir;
-        name = "igloo-templates";
-      }
-    else
-      dir
-  ) cfg.templates;
+  # by, its layers made one directory.
+  templateSets = lib.mapAttrs (import ./template-set.nix { inherit lib pkgs; }) cfg.templates;
 
   # Absolute, since a layer is read by an `igloo` run from anywhere.
   projectRoots = map (
@@ -217,21 +205,25 @@ in
     templates = lib.mkOption {
       # Coerced rather than either of two types, so that a lone directory
       # in one module and sets by name in another merge into one set of
-      # sets, the directory among them as `default`.
+      # sets, the directory among them as `default`. A set's directory is
+      # coerced to a list for the same reason: one module's layers join
+      # another's.
       type = lib.types.coercedTo lib.types.path (dir: { default = dir; }) (
-        lib.types.attrsOf lib.types.path
+        lib.types.attrsOf (
+          lib.types.coercedTo lib.types.path lib.singleton (lib.types.listOf lib.types.path)
+        )
       );
       default = { };
       example = lib.literalExpression ''
         {
           default = ./igloo/templates/base;
-          rust = ./igloo/templates/rust;
+          rust = [ ./igloo/templates/base ./igloo/templates/rust ];
         }
       '';
       description = ''
         Sets of files a new project starts with, each by name and each a
-        directory laid out like a project's root: `.vscode/settings.json`
-        in it becomes `.vscode/settings.json` in the project, and
+        directory, or a list of directories. A directory is laid out like
+        a project's root: `.vscode/settings.json` in it becomes `.vscode/settings.json` in the project, and
         `workspace/CLAUDE.md` becomes `workspace/CLAUDE.md`. A link in
         it is made as a link. `igloo init --template <name>` writes the
         set of that name when it creates a project, and `igloo init`
@@ -240,8 +232,16 @@ in
         `--set name=value`, and never writes them again: from then on a
         file is the project's.
 
-        A lone directory is the set named `default`. Each is a path, or
-        a derivation that builds the directory, for a value this
+        A list is a set's layers. The set holds the files of all of them,
+        and a later layer's file replaces an earlier one's at the same
+        path, whole. A path that is a directory in one layer and a file
+        or a link in another is refused. Modules that define the same
+        set join their layers, in an order that follows their imports: a
+        module whose layer is to come last gives it as
+        `lib.mkAfter [ ./laptop ]`.
+
+        A lone directory is the set named `default`. Each directory is a
+        path, or a derivation that builds it, for a value this
         configuration knows, such as a package's path. A name is made of
         letters, digits, `_`, `.` and `-`, and starts with a letter, a
         digit or `_`.
