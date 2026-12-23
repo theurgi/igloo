@@ -2,7 +2,10 @@
 # caller's `contentModules`; see `mkRunner` for what is not.
 { lib, pkgs, ... }:
 {
-  imports = [ ./writable-store.nix ];
+  imports = [
+    ./containers.nix
+    ./writable-store.nix
+  ];
 
   # Working loader for non-Nix ELF binaries. Language package managers
   # routinely download prebuilt executables (rustup toolchains, uv's

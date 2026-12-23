@@ -30,6 +30,10 @@ Both spellings are set because tools disagree on which they read. `NODE_USE_ENV_
 because Node's built-in `fetch` ignores the proxy variables without it. `NO_PROXY` keeps loopback
 direct, where the broker and any server the guest runs for itself are listening.
 
+With [`igloo.containers`](configuration.md#containers) on, both proxy variables name
+`http://192.0.2.1:3129` instead: a second address of the guest's own for the same tunnel, which a
+container can reach where `127.0.0.1` would be its own loopback.
+
 The guest resolves no names itself. The tunnel resolves each destination on the host, as the broker
 resolves every name it reaches: from the host's `/etc/hosts`, and through the nameservers in its
 `/etc/resolv.conf`, which under systemd-resolved is resolved's stub. It does not go through nscd or

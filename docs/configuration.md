@@ -179,6 +179,76 @@ saying to set one.
   reaches nothing outside this VM. To start again, run `igloo down` and delete `.igloo/disk.img`,
   which empties all of `/persist`.
 
+### Containers
+
+A project whose VM has a [`disk`](#policy-settings) can run containers:
+
+```nix
+{ ... }:
+{
+  igloo.containers.enable = true;
+}
+```
+
+Then `podman` works in the guest, and so do `docker`, `docker compose` and `/var/run/docker.sock`,
+all of them podman's. Pulling, running, building and composing need no proxy settings of their own.
+Without a disk, `igloo up` stops with a message saying to set one.
+
+- **Images are kept.** Images, containers, volumes and networks are on the disk, under
+  `/persist/containers`, and are still there after `igloo down` and `igloo up`. A container that was
+  running is stopped. `docker system prune` frees what is no longer used.
+- **What it reaches.** An image is pulled, and a container connects, through the
+  [tunnel](network.md#the-tunnel), so both reach what the guest reaches. Under `restricted`, Docker
+  Hub needs `registry-1.docker.io`, `auth.docker.io` and `production.cloudfront.docker.com` in
+  `tunnel`, and whatever a build downloads needs its own hosts listed.
+- **The proxy's address is another one.** `127.0.0.1` in a container is the container's own, so with
+  this option `HTTPS_PROXY` is `http://192.0.2.1:3129`, in the guest and in every container. It is
+  the same tunnel. A container does not reach the broker's own port, `127.0.0.1:3128`, and so no
+  [model server](credentials.md#model-servers-on-this-machine), unless it is run with
+  `--network=host`.
+- **Ports.** A port a container publishes, as `docker run -p 8080:80` does, is a port of the
+  guest's. List it in [`ports`](#policy-settings) to reach it from the host.
+- **It is podman, not Docker.** There is no Docker daemon, and `docker build` is podman's builder
+  rather than BuildKit, so a build that needs something only BuildKit does may fail. Docker's own
+  client is not installed. Over the socket it can run containers, but its builds start a BuildKit
+  container that igloo does not set up to use the tunnel.
+
+#### Package mirrors over plain HTTP
+
+The tunnel carries HTTPS alone. Debian's and Ubuntu's images name `http://` mirrors, so `apt-get`
+fails in them until the mirrors are changed, and the images may hold no certificates to check an
+`https://` one with. igloo mounts the guest's certificates in every container and build step, at
+`/run/igloo/ca-certificates.crt`, which `apt` can use until `ca-certificates` is installed:
+
+```dockerfile
+RUN find /etc/apt -name '*.sources' -o -name '*.list' | xargs sed -i 's|http://|https://|' \
+ && echo 'Acquire::https::CaInfo "/run/igloo/ca-certificates.crt";' >/etc/apt/apt.conf.d/99igloo \
+ && apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+ && rm /etc/apt/apt.conf.d/99igloo
+```
+
+Alpine's mirrors are `https://` and need nothing.
+
+#### Names the broker answers
+
+The broker answers some names itself, such as `github.com` and `api.github.com` for a
+[`github` grant](credentials.md#github), with a certificate from an authority the guest trusts and
+an image does not. Connecting to one from a container fails on the certificate unless the client is
+given the mounted file:
+
+- **Running a container**, igloo gives it: `SSL_CERT_FILE` and `NODE_EXTRA_CA_CERTS` name the file,
+  which curl, Python's own `ssl` and Node read. A client that reads neither needs its own setting,
+  such as `REQUESTS_CA_BUNDLE` for Python's requests, or `GIT_SSL_CAINFO` for git.
+- **Building an image**, these variables are not set. Declare the one the step needs:
+
+  ```dockerfile
+  ARG SSL_CERT_FILE
+  RUN curl -fsSLO https://github.com/…
+  ```
+
+  and build with `--build-arg SSL_CERT_FILE=/run/igloo/ca-certificates.crt`. The Dockerfile still
+  builds elsewhere without it, and the image keeps neither the variable nor the file.
+
 ## Policy
 
 ### Where policy comes from
