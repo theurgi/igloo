@@ -50,6 +50,12 @@ let
 
   withContent = module: testVm // { contentModules = testVm.contentModules ++ [ module ]; };
 
+  # What the runner is given for a VM that can tunnel.
+  tunnel.brokerEnv = {
+    HTTPS_PROXY = "http://127.0.0.1:3129";
+    https_proxy = "http://127.0.0.1:3129";
+  };
+
   # A definition at a priority that beats the policy floor, where the
   # comparison after the merge is the only thing left. `mkRunner` has to
   # throw, and for the option the case overrides and no other: a case
@@ -387,22 +393,25 @@ lib.mapAttrs refusedOnEvaluation {
   # enables nix-ld, so the module's assertion fails the runner's
   # evaluation while the core is still applied. The core is also what
   # sets `stateVersion`, which nixpkgs warns about on every evaluation
-  # without one.
+  # without one. The VM has a tunnel, whose address the runner gives to an
+  # option of the core's.
   core-disabled =
     let
-      args = withContent (
-        { config, ... }:
-        {
-          disabledModules = [ guest ];
-          assertions = [
-            {
-              assertion = !config.programs.nix-ld.enable;
-              message = "core-disabled: nixosModules.guest is disabled, and the guest core is still applied";
-            }
-          ];
-          system.stateVersion = "24.11";
-        }
-      );
+      args =
+        tunnel
+        // withContent (
+          { config, ... }:
+          {
+            disabledModules = [ guest ];
+            assertions = [
+              {
+                assertion = !config.programs.nix-ld.enable;
+                message = "core-disabled: nixosModules.guest is disabled, and the guest core is still applied";
+              }
+            ];
+            system.stateVersion = "24.11";
+          }
+        );
       found = overridden args;
     in
     assert lib.assertMsg (found == [ ])
@@ -488,6 +497,61 @@ lib.mapAttrs refusedOnEvaluation {
       !(builtins.tryEval (mkRunner (withContent enabled)).drvPath).success
     ) "writable-store: mkRunner returned a runner with the store on a disk the VM does not have";
     pkgs.runCommandLocal "igloo-check-writable-store" { } "touch $out";
+
+  # Containers. With a disk the option changes the guest and no pin, and
+  # with none the runner's evaluation fails. In a VM with a tunnel, logins,
+  # services and containers are all sent to the address containers reach,
+  # and in one without, nothing names it.
+  containers =
+    let
+      enabled =
+        { ... }:
+        {
+          igloo.containers.enable = true;
+        };
+      withDisk = withContent enabled // {
+        disk.image = "/var/empty/igloo-check.img";
+      };
+      tunnelled = withDisk // tunnel;
+      found = overridden tunnelled;
+      proxy = "http://192.0.2.1:3129";
+      namesProxy = config: {
+        login = config.environment.sessionVariables.HTTPS_PROXY or null;
+        lowercase = config.environment.sessionVariables.https_proxy or null;
+        service = config.systemd.globalEnvironment.HTTPS_PROXY or null;
+        container = lib.elem "HTTPS_PROXY=${proxy}" config.virtualisation.containers.containersConf.settings.containers.env;
+        socket = config.systemd.sockets ? igloo-container-tunnel;
+      };
+      with' = namesProxy (guestConfig tunnelled);
+      without = namesProxy (guestConfig withDisk);
+    in
+    assert lib.assertMsg (
+      found == [ ]
+    ) "containers: mkRunner refuses containers: ${lib.concatStringsSep ", " found}";
+    assert lib.assertMsg (
+      with' == {
+        login = proxy;
+        lowercase = proxy;
+        service = proxy;
+        container = true;
+        socket = true;
+      }
+    ) "containers: something is not sent to the address containers reach: ${builtins.toJSON with'}";
+    assert lib.assertMsg (
+      without == {
+        login = null;
+        lowercase = null;
+        service = null;
+        container = false;
+        socket = false;
+      }
+    ) "containers: a VM with no tunnel names one: ${builtins.toJSON without}";
+    assert lib.assertMsg (
+      !(builtins.tryEval (mkRunner (withContent enabled)).drvPath).success
+    ) "containers: mkRunner returned a runner with images on a disk the VM does not have";
+    builtins.seq (mkRunner tunnelled).drvPath (
+      pkgs.runCommandLocal "igloo-check-containers" { } "touch $out"
+    );
 
   # Two modules defining one profile name would otherwise have their sets
   # joined into a profile neither wrote, which igloo, reading the merged

@@ -2323,7 +2323,7 @@ describe('Broker.isHostAddress', () => {
   })
 
   it('reads an address no interface holds as not this host’s', async () => {
-    assert.isFalse(await Broker.isHostAddress('192.0.2.1'))
+    assert.isFalse(await Broker.isHostAddress('198.51.100.1'))
     if (ipv6) assert.isFalse(await Broker.isHostAddress('2001:db8::1'))
   })
 

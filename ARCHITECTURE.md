@@ -186,7 +186,7 @@ defines it; `flake.nix` wires them together:
 | `lib.profileCheck`          | `nix/profile-check.nix`  | `igloo profile check` as a derivation, from a profile, specs fetched by hash and the groups, for a collection's CI. Never part of a launch.         |
 | `brokerProfiles`            | `nix/profiles/`          | The broker profiles igloo ships, as data, one file each; the package carries them as JSON, `IGLOO_PROFILES`.                                        |
 | `nixosModules.default`      | `nix/host.nix`           | The host side: lingering for the users who run igloo.                                                                                               |
-| `nixosModules.guest`        | `nix/guest.nix`          | The guest core every VM starts from, with the packages in `nix/core-packages.nix` and the `igloo.writableStore` option in `nix/writable-store.nix`. |
+| `nixosModules.guest`        | `nix/guest.nix`          | The guest core every VM starts from, with the packages in `nix/core-packages.nix` and options in `nix/writable-store.nix` and `nix/containers.nix`. |
 | `homeModules.default`       | `nix/home.nix`           | The user layer, templates (`nix/template-set.nix`) and project roots, in the store, and the CLI wrapped with `IGLOO_USER_LAYER` naming it.          |
 | `overlays.default`          | `flake.nix`              | The CLI as this flake built it, as `pkgs.igloo`.                                                                                                    |
 | `devShells.default`         | `nix/devshell.nix`       | The development shell, with the `IGLOO_*` programs pointed at this flake's own builds.                                                              |
@@ -248,7 +248,9 @@ and nothing else (`Systemd.Hypervisor`). Everything that leaves the guest goes t
 over the tether. `none`, `restricted` and `internet` differ only in what the broker allows:
 `Config.compose` turns the mode into the tunnel's scope and refuses a brokered credential, a model
 server or a tunnel destination under `none`, and `Spec.fromConfig` starts a broker only for a VM
-with a grant or somewhere to tunnel to. The broker does not know the network mode.
+with a grant or somewhere to tunnel to. The broker does not know the network mode. A container in a
+guest with `igloo.containers` reaches the same tunnel, at a second address on the guest's loopback
+(`nix/containers.nix`), and so nothing the guest's root does not.
 
 **Held by:** `mkRunner`'s `pins`, `Systemd.Hypervisor`, `Config.compose`, `Spec.fromConfig`.
 

@@ -1999,6 +1999,145 @@ EOF
 		"$project/workspace/igloo-verify-ref.nix" "$project/workspace/igloo-verify-store.sh"
 	use_layer
 
+	# ------------------------------------------------------------- containers --
+	#
+	# igloo.containers and nothing else: the guest pulls an image, and runs,
+	# builds and composes with it, each on a network of the container's own,
+	# then starts one of its containers again after a stop.
+	section "containers"
+	say ""
+	say "Launching again, with containers…"
+
+	containers_config="$scratch/containers-config"
+	mkdir -p "$containers_config/igloo"
+	printf '{ }\n' >"$containers_config/igloo/igloo-policy.nix"
+	use_layer "$containers_config/igloo"
+	printf '{ disk = 4096; network = "internet"; }\n' >"$project/igloo-policy.nix"
+	cat >"$project/igloo.nix" <<'EOF'
+{ pkgs, ... }:
+{
+  igloo.containers.enable = true;
+  environment.systemPackages = [ pkgs.jq ];
+}
+EOF
+	# Prints key=value lines, among what the commands print.
+	cat >"$project/workspace/igloo-verify-containers.sh" <<'EOF'
+cd "$(mktemp -d)" || exit 1
+alpine=docker.io/library/alpine:3
+bundle=/run/igloo/ca-certificates.crt
+fetch='apk add --no-cache curl >/dev/null 2>&1; curl -sS -m 30 -o /dev/null -w "fetched=%{http_code}\n" https://example.com'
+yes_no() { if "$@" >/dev/null 2>&1; then echo yes; else echo no; fi; }
+api() { curl -sS -m 60 --unix-socket /var/run/docker.sock -H 'Content-Type: application/json' "$@"; }
+case $1 in
+first)
+	used=$(df -m --output=used / | tail -1)
+	docker pull -q "$alpine"
+	echo "run-$(docker run --rm "$alpine" sh -c "$fetch" 2>&1 | grep '^fetched=')"
+	echo "run-bundle=$(yes_no docker run --rm "$alpine" test -s "$bundle")"
+
+	cat >Dockerfile <<END
+FROM $alpine
+RUN apk add --no-cache curl
+RUN test -s $bundle && curl -sS -o /dev/null https://example.com && echo ok >/built
+END
+	docker build --no-cache -t igloo-verify-build . 2>&1
+	echo "build=$(docker run --rm igloo-verify-build cat /built 2>&1 | tail -1)"
+
+	mkdir compose
+	cat >compose/compose.yaml <<END
+services:
+  server:
+    image: $alpine
+    command: sh -c 'while true; do echo answered | nc -l -p 8080; done'
+  client:
+    image: $alpine
+    depends_on: [server]
+    command: sh -c 'for i in 1 2 3 4 5 6 7 8 9 10; do nc -w 2 server 8080 </dev/null | grep answered && break; sleep 1; done'
+END
+	composed=$(cd compose && timeout 120 docker compose up --abort-on-container-exit 2>&1)
+	echo "$composed"
+	echo "compose=$(yes_no grep -q 'client.*answered' <<<"$composed")"
+	(cd compose && docker compose down) >/dev/null 2>&1
+
+	id=$(api -d "{\"Image\":\"$alpine\",\"Cmd\":[\"env\"],\"HostConfig\":{}}" http://docker/containers/create | jq -r .Id)
+	api -X POST "http://docker/containers/$id/start"
+	api -X POST "http://docker/containers/$id/wait"
+	echo "socket=$(yes_no grep -aq "HTTPS_PROXY=$HTTPS_PROXY" <(api "http://docker/containers/$id/logs?stdout=1"))"
+
+	docker network create igloo-verify-net
+	docker create --name igloo-verify-kept --network igloo-verify-net "$alpine" echo started
+	echo "root-grew=$(($(df -m --output=used / | tail -1) - used))"
+	;;
+again)
+	echo "kept-image=$(yes_no docker image exists igloo-verify-build)"
+	echo "kept-container=$(docker start -a igloo-verify-kept 2>&1 | tail -1)"
+	;;
+esac
+echo "store=$(docker info --format '{{.Store.GraphRoot}}')"
+EOF
+	containers_log="$out/artifacts/containers.txt"
+	containers_state() { # containers_state <first|again> — the guest's answers, kept in the log too
+		echo "=== $1 boot" >>"$containers_log"
+		guest "bash /workspace/igloo-verify-containers.sh $1" 2>&1 | tee -a "$containers_log"
+	}
+
+	if step up-containers -- "$repo/bin/igloo" up; then
+		vm_up=yes
+	else
+		verdict FAIL containers-run "a VM with igloo.containers did not come up — read steps/up-containers.txt"
+	fi
+	keep_boot up-containers
+
+	if [ -n "$vm_up" ]; then
+		ran=$(containers_state first)
+		if [ "$(field run-fetched "$ran")" = 200 ] && [ "$(field run-bundle "$ran")" = yes ]; then
+			verdict PASS containers-run "a container on the default network reaches the internet through the tunnel, and has the guest's certificates"
+		else
+			verdict FAIL containers-run "a container on the default network did not reach the internet, or lacks the guest's certificates — read artifacts/containers.txt"
+		fi
+		if [ "$(field build "$ran")" = ok ]; then
+			verdict PASS containers-build "docker build runs steps that download packages"
+		else
+			verdict FAIL containers-build "docker build failed on a step that downloads packages — read artifacts/containers.txt"
+		fi
+		if [ "$(field compose "$ran")" = yes ]; then
+			verdict PASS containers-compose "docker compose runs two services, one reaching the other by its name"
+		else
+			verdict FAIL containers-compose "with docker compose, one service did not reach the other by its name — read artifacts/containers.txt"
+		fi
+		if [ "$(field socket "$ran")" = yes ]; then
+			verdict PASS containers-socket "a container started over Docker's socket is given the tunnel's address"
+		else
+			verdict FAIL containers-socket "a container was not started over Docker's socket, or not given the tunnel's address — read artifacts/containers.txt"
+		fi
+		root_grew=$(field root-grew "$ran")
+		if [ "$(field store "$ran")" = /persist/containers/storage ] && [[ $root_grew =~ ^-?[0-9]+$ ]] && [ "$root_grew" -lt 20 ]; then
+			verdict PASS containers-on-disk "images are on the guest's disk, and its memory-backed root grew by $root_grew MiB"
+		else
+			verdict FAIL containers-on-disk "images are not on the guest's disk, or its memory-backed root grew by ${root_grew:-?} MiB — read artifacts/containers.txt"
+		fi
+
+		step down-containers -- "$repo/bin/igloo" down
+		vm_up=""
+		if step up-containers-again -- "$repo/bin/igloo" up; then
+			vm_up=yes
+			ran=$(containers_state again)
+			if [ "$(field kept-image "$ran")" = yes ] && [ "$(field kept-container "$ran")" = started ]; then
+				verdict PASS containers-kept "after down and up, the image built is there and a container on a network of its own starts"
+			else
+				verdict FAIL containers-kept "after down and up, the image built is gone or the container does not start — read artifacts/containers.txt"
+			fi
+			step down-containers-again -- "$repo/bin/igloo" down
+			vm_up=""
+		else
+			verdict FAIL containers-kept "the VM did not come up again — read steps/up-containers-again.txt"
+		fi
+		keep_boot up-containers-again
+	fi
+	rm -f "$project/igloo.nix" "$project/igloo-policy.nix" "$project/.igloo/disk.img" \
+		"$project/workspace/igloo-verify-containers.sh"
+	use_layer
+
 	# ------------------------------------------------------ delivered credentials --
 	#
 	# A second launch of the same project, with a scratch user layer. That is

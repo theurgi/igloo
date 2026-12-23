@@ -180,11 +180,20 @@ let
       # Session variables reach every login; the global environment reaches
       # every service the configuration defines, which a login's variables
       # never do.
+      #
+      # `igloo.containers` is the core's, which content may have disabled.
       brokerEnvModule =
-        { ... }:
+        { options, ... }:
         {
-          environment.sessionVariables = brokerEnv;
-          systemd.globalEnvironment = brokerEnv;
+          config = lib.mkMerge [
+            {
+              environment.sessionVariables = brokerEnv;
+              systemd.globalEnvironment = brokerEnv;
+            }
+            (lib.optionalAttrs (options.igloo ? containers && brokerEnv ? HTTPS_PROXY) {
+              igloo.containers.tunnel = lib.removePrefix "http://" brokerEnv.HTTPS_PROXY;
+            })
+          ];
         };
 
       # The serial QEMU gives the disk, which is how the guest finds it:
