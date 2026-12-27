@@ -3348,6 +3348,8 @@ GUEST
 					hosts_line='hosts = [ "api.github.com" "github.com" "uploads.github.com" ];'
 				fi
 				printf '%s' "$IGLOO_VERIFY_GITHUB_TOKEN" >"$broker_config/from-file"
+				# The project's policy still asks the tunnel for gitlab.com, so
+				# the ceiling has to allow it or the launch is refused.
 				cat >"$broker_config/igloo/igloo-policy.nix" <<EOF
 {
   secrets = {
@@ -3362,6 +3364,7 @@ GUEST
       projects = [ "$project" ];
     };
   };
+  tunnelCeiling = [ "gitlab.com" ];
 }
 EOF
 				step down-for-token -- "$repo/bin/igloo" down
