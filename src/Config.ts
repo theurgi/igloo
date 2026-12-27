@@ -93,13 +93,14 @@ export const projectLayer = (projectRoot: string): LayerFiles => ({
  * the mode: everything that leaves goes through the broker on the host, so the
  * modes differ only in what it allows.
  *
- * `none` — nothing: no tunnel, no brokered credential and no model server.
- * `restricted` — what a grant constructs, and the tunnel destinations listed.
- * `internet` — the tunnel to any public name, and whatever a grant constructs.
+ * `"none"` — nothing: no tunnel, no brokered credential and no model server.
+ * A list of sites — what a grant constructs, and the tunnel to the sites
+ * listed; `[ ]` is the grants alone.
+ * `"internet"` — the tunnel to any public name, and whatever a grant constructs.
  * "Public" is the tunnel's address check: never this host, and never an address
  * inside its networks, so the LAN is out of reach too.
  */
-export type NetworkMode = 'internet' | 'none' | 'restricted'
+export type Network = 'internet' | 'none' | readonly string[]
 
 /**
  * What a brokered credential may be used for: a profile, and what the sets it
@@ -107,16 +108,13 @@ export type NetworkMode = 'internet' | 'none' | 'restricted'
  * repository. The broker's own grant shape minus the credential name, which
  * composition adds once it knows which credential the grant belongs to.
  *
- * A profile grant carries two facts the broker is not sent: `placeholders`,
- * the variables the guest holds the placeholder key in, and `definedBy`, the
- * layer whose definition it is, since one igloo ships, as it ships it, is
- * exempt from a `restricted` ceiling and every other is held to it.
+ * A profile grant carries one fact the broker is not sent: `placeholders`, the
+ * variables the guest holds the placeholder key in.
  *
  * A model server's grant is not a credential's, so it is not among them:
  * `modelServers` declares those.
  */
 export type Grant = Omit<ProfileGrant, 'credential'> & {
-  readonly definedBy: Layer
   readonly placeholders: readonly string[]
 }
 
@@ -201,7 +199,7 @@ export interface Policy {
   readonly mem: number
   /** The project's own, and the user layer's that list this project. */
   readonly modelServers: readonly ModelServerDeclaration[]
-  readonly network: NetworkMode
+  readonly network: Network
   /**
    * Guest ports published on the host's loopback, and the host port each gets.
    * The project's alone: what a project serves is a property of the project,
@@ -211,10 +209,8 @@ export interface Policy {
   /** The project's own, and the user layer's that list this project. */
   readonly secrets: readonly SecretDeclaration[]
   /**
-   * Where the guest may open a tunnel to. Under `restricted`, the hosts the
-   * project asked for, bounded by the user layer's `tunnelCeiling`, so always a
-   * subset of what that file listed; under `internet`, any public name; under
-   * `none`, nothing.
+   * Where the guest may open a tunnel to: the sites `network` lists, any public
+   * name under `"internet"`, or nothing under `"none"`.
    */
   readonly tunnel: TunnelScope
   /**
@@ -261,41 +257,51 @@ const coreDefaults = {
 /**
  * Which layer may set what, and the only place that decides it.
  *
- * `mem`, `vcpu`, `brokerMem` and `disk` are a user default that a project replaces, and
- * nothing bounds them: the project's file is outside the workspace, so it is
- * written by the same person whose machine the VM and its broker run on.
- * `network` is a user default, an optional user ceiling, and a project request
- * checked against it; `tunnel` is a project's request, bounded by the user's
- * `tunnelCeiling`. The ceilings are the user layer's alone, since a project
- * raising its own ceiling would bound nothing. `upstreamProxy` is a user
- * default that a project replaces, as a size is: it changes the route the
- * broker's connections take, which the project's file, outside the workspace,
- * may choose as the machine's owner does.
+ * `mem`, `vcpu`, `brokerMem`, `disk`, `network` and `upstreamProxy` are a user
+ * default that a project replaces, and nothing bounds them: the project's file
+ * is outside the workspace, so it is written by the same person whose machine
+ * the VM and its broker run on, and a bound on it would bound nobody.
  */
-const settings = new Map<string, 'both' | 'project' | 'user'>([
+const settings = new Map<string, 'both' | 'project'>([
   ['brokerMem', 'both'],
   ['disk', 'both'],
   ['mem', 'both'],
   ['modelServers', 'both'],
   ['network', 'both'],
-  ['networkCeiling', 'user'],
   ['ports', 'project'],
   ['profiles', 'both'],
   ['secrets', 'both'],
-  ['tunnel', 'project'],
-  ['tunnelCeiling', 'user'],
   ['upstreamProxy', 'both'],
   ['vcpu', 'both'],
 ])
 
 /**
  * Settings that existed once, and why they are gone — so a file still carrying
- * one is told what happened rather than that it named something unknown.
+ * one is told what happened rather than that it named something unknown. Each
+ * is given the file's values, to write the line that replaces it.
  */
-const removed = new Map<string, string>([
+const removed = new Map<string, (values: Record<string, unknown>) => string>([
   [
     'dnsServer',
-    'a VM has no network card and looks up no names itself; the broker resolves each destination on this machine. Delete the line.',
+    () =>
+      'a VM has no network card and looks up no names itself; the broker resolves each destination on this machine. Delete the line.',
+  ],
+  [
+    'networkCeiling',
+    () =>
+      "a project's `network` is written by you, in a file the guest cannot reach, so a bound on it bounded nothing. Delete the line, and set each project's `network` to what it should reach.",
+  ],
+  [
+    'tunnelCeiling',
+    () =>
+      "a project's sites are written by you, in a file the guest cannot reach, so a bound on them bounded nothing. Delete the line, and list each project's sites in its own `network`.",
+  ],
+  [
+    'tunnel',
+    values =>
+      values['network'] === 'internet'
+        ? 'it had no effect under `network = "internet"`, which reaches any public name. Delete the line.'
+        : `the sites go in \`network\` itself, in place of \`network = "restricted"\` and \`tunnel\` both:\n\n  network = ${Array.isArray(values['tunnel']) && values['tunnel'].every(host => typeof host === 'string') ? nixList(values['tunnel']) : '[ … ]'};`,
   ],
 ])
 
@@ -329,8 +335,8 @@ export interface Layers {
   readonly user: PolicyLayer | undefined
   /**
    * Where the user layer's policy belongs, as `userLayerNames` says it, whether
-   * or not the layer exists: a project that sets a ceiling is told where to move
-   * it.
+   * or not the layer exists: a message offering a setting for every project
+   * names where it goes.
    */
   readonly userPolicyName: string
 }
@@ -387,27 +393,23 @@ const readString = (
     ? Result.succeed(raw)
     : bad(`${where}: \`${key}\` must be a non-empty string, not ${JSON.stringify(raw)}.`)
 
-const readMode = (
-  where: string,
-  key: string,
-  raw: unknown,
-): Result.Result<NetworkMode, ConfigError> =>
-  raw === 'none' || raw === 'restricted' || raw === 'internet'
-    ? Result.succeed(raw)
-    : bad(
-        `${where}: \`${key}\` must be "none", "restricted" or "internet", not ${JSON.stringify(raw)}.`,
-      )
-
 /**
- * How much of the network a mode reaches, so a project can narrow a ceiling and
- * not widen it.
- *
- * `restricted` sits between the two because it reaches only what a grant or a
- * listed destination allows — strictly more than nothing, strictly less than
- * any public name. Someone whose ceiling is `restricted` has said "these
- * destinations or nothing", and `internet` would be a different answer to that.
+ * `network`: a word for nothing or for everything, or the list of sites in
+ * between. `"restricted"` is refused with the form that replaces it; a file
+ * that also sets `tunnel` is told the whole replacement by `removed` first.
  */
-const rank = (mode: NetworkMode): number => (mode === 'none' ? 0 : mode === 'restricted' ? 1 : 2)
+const readNetwork = (where: string, raw: unknown): Result.Result<Network, ConfigError> =>
+  raw === 'none' || raw === 'internet'
+    ? Result.succeed(raw)
+    : raw === 'restricted'
+      ? bad(
+          `${where}: \`network = "restricted"\` is now the list of sites itself, as in \`network = [ "pypi.org" "files.pythonhosted.org" ];\`. With no sites, \`network = [ ];\` reaches only what a brokered credential or a model server does.`,
+        )
+      : Array.isArray(raw)
+        ? readHosts(where, 'network', raw)
+        : bad(
+            `${where}: \`network\` must be "none", "internet" or a list of sites, as in [ "pypi.org" ], not ${JSON.stringify(raw)}.`,
+          )
 
 /**
  * What a credential may be called.
@@ -796,7 +798,6 @@ const readProfileGrant = (
     }
     return {
       ...Profiles.grantOf(profile, defined.profile, allowed, repos),
-      definedBy: defined.by,
       placeholders: defined.profile.placeholders,
     }
   })
@@ -1245,12 +1246,11 @@ const composeModelServers = (
 const checkKeys = (
   layer: 'project' | 'user',
   source: PolicyLayer,
-  userPolicyName: string,
 ): Result.Result<void, ConfigError> => {
   for (const key of Object.keys(source.values)) {
     const gone = removed.get(key)
     if (gone !== undefined) {
-      return bad(`${source.path}: \`${key}\` is no longer a setting: ${gone}`)
+      return bad(`${source.path}: \`${key}\` is no longer a setting: ${gone(source.values)}`)
     }
     const scope = settings.get(key)
     if (scope === undefined) {
@@ -1260,14 +1260,7 @@ const checkKeys = (
     }
     if (scope === 'project' && layer === 'user') {
       return bad(
-        `${source.path}: \`${key}\` is a project's own request, so it belongs in that project's \`${POLICY}\`. The user layer sets \`tunnelCeiling\`, the destinations a project is *allowed* to ask for; each project then lists the ones it uses. A project reaches nothing it did not list.`,
-      )
-    }
-    if (scope === 'user' && layer === 'project') {
-      return bad(
-        key === 'tunnelCeiling'
-          ? `${source.path}: \`tunnelCeiling\` is the bound on what this project may reach, so it belongs in ${userPolicyName} rather than in the project it bounds — a project raising its own ceiling is not a ceiling. List what this project uses in \`tunnel\`.`
-          : `${source.path}: \`${key}\` is the bound on what this project may ask for, so it belongs in ${userPolicyName} rather than in the project it bounds — a project raising its own ceiling is not a ceiling. Ask for a mode with \`network\`.`,
+        `${source.path}: \`${key}\` is a project's own, so it belongs in that project's \`${POLICY}\`.`,
       )
     }
   }
@@ -1336,17 +1329,17 @@ const readUpstreamProxy = (
  * to prevent, and the only evidence a user gets is the message.
  *
  * Policy is composed on the host, not in Nix, for two reasons. The diagnostics
- * are the feature: a ceiling violation has to name both files and say which way
- * to resolve it, and a Nix `throw` from inside a module evaluation cannot. And
- * the host needs the effective policy anyway — it decides what the broker
- * allows, and the generated flake records what was launched.
+ * are the feature: a conflict between the layers has to name both files and say
+ * which way to resolve it, and a Nix `throw` from inside a module evaluation
+ * cannot. And the host needs the effective policy anyway — it decides what the
+ * broker allows, and the generated flake records what was launched.
  */
 export const compose = (layers: Layers): Result.Result<Composed, ConfigError> =>
   Result.gen(function* () {
     const user = layers.user
     const project = layers.project
-    if (user !== undefined) yield* checkKeys('user', user, layers.userPolicyName)
-    if (project !== undefined) yield* checkKeys('project', project, layers.userPolicyName)
+    if (user !== undefined) yield* checkKeys('user', user)
+    if (project !== undefined) yield* checkKeys('project', project)
 
     const userValues = user?.values ?? {}
     const userPath = user?.path ?? layers.userPolicyName
@@ -1371,62 +1364,19 @@ export const compose = (layers: Layers): Result.Result<Composed, ConfigError> =>
     const upstreamProxy =
       (projectProxy === undefined ? userProxy : projectProxy) ?? coreDefaults.upstreamProxy
 
-    const ceiling =
-      'networkCeiling' in userValues
-        ? yield* readMode(userPath, 'networkCeiling', userValues['networkCeiling'])
-        : undefined
+    // A project's `network` replaces the user layer's, as a size does, and a
+    // list is replaced whole rather than merged: what a project reaches is read
+    // in one file. Both are read whichever decides, as a size is.
     const preferred =
-      'network' in userValues
-        ? yield* readMode(userPath, 'network', userValues['network'])
-        : undefined
+      'network' in userValues ? yield* readNetwork(userPath, userValues['network']) : undefined
     const requested =
       project === undefined || !('network' in project.values)
         ? undefined
-        : yield* readMode(project.path, 'network', project.values['network'])
-
-    if (ceiling !== undefined && preferred !== undefined && rank(preferred) > rank(ceiling)) {
-      return yield* bad(
-        `${userPath}: \`network = "${preferred}"\` is above the same layer's own \`networkCeiling = "${ceiling}"\`. Raise the ceiling or lower the default.`,
-      )
-    }
-    if (
-      project !== undefined &&
-      requested !== undefined &&
-      ceiling !== undefined &&
-      rank(requested) > rank(ceiling)
-    ) {
-      return yield* bad(
-        `${project.path}: \`network = "${requested}"\` exceeds the ceiling \`networkCeiling = "${ceiling}"\` set in ${userPath}. A project may narrow the ceiling, not widen it — raise the ceiling or lower the request.`,
-      )
-    }
-
-    // A ceiling is a bound and not a choice: with nothing chosen under it, a VM
-    // gets the default, which is below every ceiling.
+        : yield* readNetwork(project.path, project.values['network'])
     const chosen = requested ?? preferred
     const network = chosen ?? coreDefaults.network
-
-    // Deny by default, and the ceiling is the whole of what may be asked for: a
-    // project reaches exactly what it lists, an absent ceiling is an empty one,
-    // and listing nothing is no tunnel at all. That is the opposite default from
-    // `network`, deliberately — a posture has a sensible default and an
-    // authorization does not.
-    const ceilingHosts =
-      'tunnelCeiling' in userValues
-        ? yield* readHosts(userPath, 'tunnelCeiling', userValues['tunnelCeiling'])
-        : []
-    const asked =
-      project === undefined || !('tunnel' in project.values)
-        ? []
-        : yield* readHosts(project.path, 'tunnel', project.values['tunnel'])
-
-    for (const host of asked) {
-      if (ceilingHosts.some(allowed => allowed.toLowerCase() === host.toLowerCase())) continue
-      return yield* bad(
-        ceilingHosts.length === 0
-          ? `${project?.path ?? userPath}: \`tunnel\` asks for ${host}, but ${userPath} sets no \`tunnelCeiling\`, so no destination is allowed. Add it there first:\n\n  tunnelCeiling = [ "${host}" ];`
-          : `${project?.path ?? userPath}: \`tunnel\` asks for ${host}, which is not in the \`tunnelCeiling\` set in ${userPath} (${ceilingHosts.join(', ')}). A project may narrow the ceiling, not widen it — add it there, or drop it here.`,
-      )
-    }
+    const decidedIn =
+      requested !== undefined || preferred === undefined ? (project?.path ?? userPath) : userPath
 
     const projectPolicy =
       project === undefined || layers.projectRoot === undefined
@@ -1471,26 +1421,6 @@ export const compose = (layers: Layers): Result.Result<Composed, ConfigError> =>
     })
     const modelServers = yield* composeModelServers(userValues, userPath, projectPolicy)
 
-    // A profile's hosts count as destinations under a `restricted` ceiling,
-    // whichever layer defined it or declared the credential, since a profile
-    // that allows everything at a host would otherwise reach past the
-    // ceiling. One igloo ships, as it ships it, is exempt: igloo chose its
-    // hosts. Under `none` a brokered credential is refused below already.
-    if (ceiling === 'restricted') {
-      for (const secret of secrets) {
-        if (secret.mode !== 'broker') continue
-        if (secret.grant.definedBy === 'igloo') continue
-        const outside = Object.keys(secret.grant.hosts).find(
-          host => !ceilingHosts.some(allowed => allowed.toLowerCase() === host),
-        )
-        if (outside === undefined) continue
-        const file = secret.layer === 'user' ? userPath : (project?.path ?? userPath)
-        return yield* bad(
-          `${file}: \`secrets.${secret.name}\` grants the ${secret.grant.profile} profile${secret.grant.definedBy === 'user' ? ` that ${userPath} defines` : ''}, which sends its key to ${outside}, and ${userPath} sets \`networkCeiling = "restricted"\` with ${outside} not in its \`tunnelCeiling\`${ceilingHosts.length === 0 ? '' : ` (${ceilingHosts.join(', ')})`}. Under a restricted ceiling a profile's hosts count as destinations, as any \`tunnel\` entry does: add it there, or drop the sets that reach it here.`,
-        )
-      }
-    }
-
     // A model server's key is held beside the brokered credentials, under a
     // name of its own that a secret could also take.
     for (const server of modelServers) {
@@ -1512,67 +1442,52 @@ export const compose = (layers: Layers): Result.Result<Composed, ConfigError> =>
       chosen === undefined
         ? 'nothing sets `network`, and a VM reaches nothing until something does'
         : '`network = "none"` reaches nothing'
-    if (network === 'none' && asked.length > 0) {
-      return yield* bad(
-        `${where}: \`tunnel\` lists destinations, but ${reachesNothing}. Use \`network = "restricted"\` to reach only those.`,
-      )
-    }
     const brokeredUnderNone = secrets.find(secret => secret.mode === 'broker')
     if (network === 'none' && brokeredUnderNone !== undefined) {
       return yield* bad(
-        `${where}: ${brokeredUnderNone.name} is brokered, which reaches its upstream on this VM's behalf, but ${reachesNothing}. Use \`network = "restricted"\` to reach only what its grant allows.`,
+        `${where}: ${brokeredUnderNone.name} is brokered, which reaches its upstream on this VM's behalf, but ${reachesNothing}. Use \`network = [ ];\` to reach only what its grant allows.`,
       )
     }
     const servedUnderNone = modelServers[0]
     if (network === 'none' && servedUnderNone !== undefined) {
       return yield* bad(
-        `${where}: \`modelServers.${servedUnderNone.name}\` is reached through the broker, but ${reachesNothing}. Use \`network = "restricted"\` with no \`tunnel\` to reach the model server and nothing else.`,
+        `${where}: \`modelServers.${servedUnderNone.name}\` is reached through the broker, but ${reachesNothing}. Use \`network = [ ];\` to reach the model server and nothing else.`,
       )
     }
 
     // The default, which nobody chose: said, because the way someone finds it
     // out otherwise is a tool in the guest failing with a network error. Silent
-    // for a `none` that was written, and where the ceiling allows nothing else.
+    // for a `none` that was written.
     const unchosen =
-      chosen === undefined && ceiling !== 'none' && layers.projectRoot !== undefined
+      chosen === undefined && layers.projectRoot !== undefined
         ? [
-            `this VM reaches no network, because nothing sets \`network\`. To let it ${ceiling === 'restricted' ? 'reach the destinations you list' : 'reach any public site'}, add \`network = "${ceiling ?? 'internet'}";\` to ${projectLayer(layers.projectRoot).policy}, or to ${layers.userPolicyName} for every project. \`network = "none";\` keeps it as it is, without this note`,
+            `this VM reaches no network, because nothing sets \`network\`. To let it reach any public site, add \`network = "internet";\` to ${projectLayer(layers.projectRoot).policy}, or to ${layers.userPolicyName} for every project; to let it reach only some, list them, as in \`network = [ "pypi.org" "files.pythonhosted.org" ];\`. \`network = "none";\` keeps it as it is, without this note`,
           ]
         : []
 
-    // A VM with no grant and no destination is `none` wearing another word, and
-    // the way someone finds that out otherwise is a build that works and an
-    // agent that cannot reach anything.
+    // A VM with no grant and no site is `none` wearing another word, and the
+    // way someone finds that out otherwise is a build that works and an agent
+    // that cannot reach anything.
     const quiet =
-      network === 'restricted' &&
-      asked.length === 0 &&
+      Array.isArray(network) &&
+      network.length === 0 &&
       secrets.every(secret => secret.mode !== 'broker') &&
       modelServers.length === 0
         ? [
-            `${where}: \`network = "restricted"\` with no \`tunnel\` destinations, no brokered credential and no model server reaches nothing at all, which is what \`"none"\` says more plainly`,
-          ]
-        : []
-
-    // Harmless, since `internet` reaches any public name already — but a list
-    // that decides nothing is one someone will read as deciding something.
-    const unused =
-      network === 'internet' && asked.length > 0
-        ? [
-            `${where}: \`tunnel\` has no effect under \`network = "internet"\`, which reaches any public name; it applies only under \`"restricted"\``,
+            `${decidedIn}: \`network = [ ]\` with no brokered credential and no model server reaches nothing at all, which is what \`"none"\` says more plainly`,
           ]
         : []
 
     // The project's alone, and nothing bounds it: the file that declares a port
     // is already outside the workspace, so it is written by the same person the
-    // port is published to. A ceiling over it would bound nobody — unlike
-    // `tunnelCeiling`, which bounds what the *guest* can reach.
+    // port is published to.
     const ports =
       project === undefined || !('ports' in project.values)
         ? []
         : yield* readPorts(project.path, 'ports', project.values['ports'])
 
     return {
-      notes: [...unchosen, ...quiet, ...unused],
+      notes: [...unchosen, ...quiet],
       policy: {
         brokerMem,
         disk,
@@ -1581,7 +1496,7 @@ export const compose = (layers: Layers): Result.Result<Composed, ConfigError> =>
         network,
         ports,
         secrets,
-        tunnel: network === 'internet' ? 'any' : network === 'restricted' ? asked : [],
+        tunnel: network === 'internet' ? 'any' : network === 'none' ? [] : network,
         upstreamProxy,
         vcpu,
       },

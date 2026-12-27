@@ -2380,7 +2380,6 @@ EOF
     hosts."gitlab.com".send.header = "PRIVATE-TOKEN";
     allow.projects."gitlab.com" = [ { method = "GET"; path = "api/v4/projects"; } ];
   };
-  tunnelCeiling = [ "gitlab.com" ];
   modelServers.igloo-verify = {
     port = $model_port;
     models = [ "igloo-verify-model" ];
@@ -2388,11 +2387,11 @@ EOF
   };
 }
 EOF
-	# Restricted, reaching one host besides what the grants reach: the
-	# profile's, so a read no rule covers there goes on without the key. The
-	# broker is not told the mode, so what passes it here passes it under
-	# internet too.
-	printf '{ network = "restricted"; tunnel = [ "gitlab.com" ]; }\n' >"$project/igloo-policy.nix"
+	# A list of one site besides what the grants reach: the profile's, so a
+	# read no rule covers there goes on without the key. The broker is told
+	# the sites and not how they were written, so what passes it here passes
+	# it under internet too.
+	printf '{ network = [ "gitlab.com" ]; }\n' >"$project/igloo-policy.nix"
 	# The core is deflated, so the guest has no HTTPS client to prove the
 	# broker's TLS names and the tunnel with. A content layer is how a project
 	# adds one, which makes this both the fixture and a second use of the
@@ -3137,11 +3136,11 @@ EOF
 			fi
 
 			# The broker reads no body, so a request for a tool the provider runs
-			# reaches the provider under `restricted` as under any mode; what the
+			# reaches the provider under a list of sites as under any network; what the
 			# provider does for a model is the provider's.
 			if sed -n '/^=== a provider-side tool/,/^=== an endpoint/p' "$out/artifacts/inference.txt" |
 				grep -q "refused IGLOO_VERIFY_INFERENCE"; then
-				verdict PASS inference-passes-server-tools "under restricted, a request for a provider-side tool reaches the provider, which runs its own tools"
+				verdict PASS inference-passes-server-tools "under a list of sites, a request for a provider-side tool reaches the provider, which runs its own tools"
 			else
 				verdict FAIL inference-passes-server-tools "a request for a provider-side tool did not reach the provider — read artifacts/inference.txt, then logs/up-broker/broker.log"
 			fi
@@ -3487,8 +3486,6 @@ GUEST
 					hosts_line='hosts = [ "api.github.com" "github.com" "uploads.github.com" ];'
 				fi
 				printf '%s' "$IGLOO_VERIFY_GITHUB_TOKEN" >"$broker_config/from-file"
-				# The project's policy still asks the tunnel for gitlab.com, so
-				# the ceiling has to allow it or the launch is refused.
 				cat >"$broker_config/igloo/igloo-policy.nix" <<EOF
 {
   secrets = {
@@ -3503,7 +3500,6 @@ GUEST
       projects = [ "$project" ];
     };
   };
-  tunnelCeiling = [ "gitlab.com" ];
 }
 EOF
 				step down-for-token -- "$repo/bin/igloo" down
@@ -3659,24 +3655,15 @@ EOF
 				verdict NOTE github-release-live "not run: IGLOO_VERIFY_GITHUB_TOKEN is not set"
 			fi
 
-			# ------------------------------------- restricted, and the tunnel --
+			# ------------------------------------ a list of sites, and the tunnel --
 			#
-			# The half that only a host can answer: `restricted` is a claim about
-			# a booted guest having no route of its own, and no amount of
+			# The half that only a host can answer: a list of sites is a claim
+			# about a booted guest having no route of its own, and no amount of
 			# in-process testing reaches it. Everything here runs against a VM
 			# with no NIC.
-			section "restricted, and the tunnel"
-			cat >"$broker_config/igloo/igloo-policy.nix" <<EOF
-{
-  tunnelCeiling = [ "pypi.org" "files.pythonhosted.org" ];
-}
-EOF
-			cat >"$project/igloo-policy.nix" <<'EOF'
-{
-  network = "restricted";
-  tunnel = [ "pypi.org" ];
-}
-EOF
+			section "a list of sites, and the tunnel"
+			printf '{ }\n' >"$broker_config/igloo/igloo-policy.nix"
+			printf '{ network = [ "pypi.org" ]; }\n' >"$project/igloo-policy.nix"
 			# The guest's curl is the content layer the brokered section added.
 			# A raw CONNECT, because curl reports the status of a failed tunnel
 			# and discards the body — and the body is where the broker says
@@ -3740,10 +3727,10 @@ EOF
 					verdict FAIL eval-reads-workspace "curl is not in the guest, so the workspace's module was not imported — read artifacts/restricted.txt"
 				fi
 
-				# `restricted` is `none` plus a broker, so the NIC's absence is
+				# A list of sites is `none` plus a broker, so the NIC's absence is
 				# the whole of the guest-side claim.
 				if grep -qE '^[0-9]+: (eth0|ens|enp)' "$out/artifacts/restricted.txt"; then
-					verdict FAIL restricted-no-nic "the guest has a network interface, so this is not restricted"
+					verdict FAIL restricted-no-nic "the guest has a network interface, so the list of sites is not all it reaches"
 				else
 					verdict PASS restricted-no-nic "the guest has no interface but loopback, so the broker is the only way out"
 				fi
@@ -3811,7 +3798,7 @@ EOF
 					verdict FAIL tunnel-holds-server-name "a hello naming an unlisted host was carried, or not closed for its name — read artifacts/restricted.txt, then logs/up-restricted/broker.log"
 				fi
 			else
-				verdict FAIL up-restricted "a restricted VM did not come up — read steps/up-restricted.txt"
+				verdict FAIL up-restricted "a VM with a list of sites did not come up — read steps/up-restricted.txt"
 			fi
 
 			# --------------------------------------- internet, and the tunnel --
@@ -4163,7 +4150,6 @@ EOF
     hosts."gitlab.com".send.header = "PRIVATE-TOKEN";
     allow.projects."gitlab.com" = [ { method = "GET"; path = "api/v4/projects"; } ];
   };
-  tunnelCeiling = [ "gitlab.com" "pypi.org" ];
   upstreamProxy = {
     url = "http://127.0.0.1:$http_proxy_port";
     user = "igloo-verify";
@@ -4171,7 +4157,7 @@ EOF
   };
 }
 EOF
-				printf '{ network = "restricted"; tunnel = [ "pypi.org" ]; }\n' >"$project/igloo-policy.nix"
+				printf '{ network = [ "pypi.org" ]; }\n' >"$project/igloo-policy.nix"
 
 				# Each through the guest's own route: the brokered request by the
 				# host's name, which the tunnel hands to the broker, and the tunnel
@@ -4218,7 +4204,7 @@ EOF
 					fi
 
 					# A proxy changed under a running VM is reported, and not applied.
-					printf '{ network = "restricted"; tunnel = [ "pypi.org" ]; upstreamProxy = "socks5h://127.0.0.1:%s"; }\n' \
+					printf '{ network = [ "pypi.org" ]; upstreamProxy = "socks5h://127.0.0.1:%s"; }\n' \
 						"$socks_proxy_port" >"$project/igloo-policy.nix"
 					step up-proxy-changed -- "$repo/bin/igloo" up
 					if grep -q "the broker's upstream proxy" "$out/steps/up-proxy-changed.txt"; then
@@ -4230,7 +4216,7 @@ EOF
 					verdict FAIL upstream-proxy-http "a VM with an HTTP proxy did not come up — read steps/up-proxy-http.txt"
 				fi
 
-				printf '{ network = "restricted"; tunnel = [ "pypi.org" ]; upstreamProxy = "socks5h://127.0.0.1:%s"; }\n' \
+				printf '{ network = [ "pypi.org" ]; upstreamProxy = "socks5h://127.0.0.1:%s"; }\n' \
 					"$socks_proxy_port" >"$project/igloo-policy.nix"
 				step down-for-socks -- "$repo/bin/igloo" down
 				vm_up=""

@@ -34,7 +34,7 @@ A project's `igloo-policy.nix` declares credentials for that project alone:
 
 ```nix
 {
-  network = "restricted";
+  network = [ ];
   secrets.anthropic = {
     source.file = "/run/secrets/anthropic-api-key";
     mode = "broker";
@@ -417,9 +417,6 @@ no secret.
 ### What a profile cannot do
 
 - **Send a key anywhere you did not name.** Its hosts are checked against your grant's `hosts`.
-- **Reach past a `restricted` ceiling.** Where the user layer sets `networkCeiling = "restricted"`,
-  each host a project's grant reaches through a profile has to be in `tunnelCeiling`, whichever
-  layer defined the profile; igloo's own, as igloo ships them, are exempt.
 - **Name an address, a port or plain HTTP.**
 - **Read a body**, but GraphQL's and an MCP message's, or follow a redirect: a redirect is refused,
   or passed back where a host returns them, and an upstream `401` comes back as the broker's `403`
@@ -456,7 +453,7 @@ did before profiles had sets; drop those a credential does not need.
 
 The broker answers `openrouter.ai` for a project granted this profile, and that name is also
 OpenRouter's website and documentation: a read no rule covers goes there without the key where the
-project's `tunnel` reaches `openrouter.ai`, and is refused where it does not
+project's `network` reaches `openrouter.ai`, and is refused where it does not
 ([what the broker checks](#what-the-broker-checks)).
 
 ### `github`
@@ -530,7 +527,7 @@ project's `tunnel` reaches `openrouter.ai`, and is refused where it does not
   `ssh://git@github.com/` URLs to `https://github.com/` for a grant choosing `fetch` or `push`. The
   broker answers the hosts the grant reaches itself: a connection to any of them through the
   [tunnel](network.md#the-tunnel) reaches the broker rather than GitHub, under every network mode
-  and with no `tunnel` entry. So an ordinary GitHub URL just works, a remote reads as the URL it was
+  and with no site listed. So an ordinary GitHub URL just works, a remote reads as the URL it was
   cloned from, and `gh` finds its repository from it.
 
 A project has at most one `github` credential: a request to the API may name no repository, so the
@@ -559,8 +556,8 @@ refused. `gh pr merge --delete-branch`, `gh pr close --delete-branch` and
 `push`; without it, the pull request is merged or closed, or the release deleted, and the deletion
 is refused, leaving the branch or tag. GitHub serves a run's logs and a release's assets as
 redirects to signed URLs on other hosts, which the broker passes back for the guest to follow
-through the tunnel; under `restricted`, list those hosts in `tunnel`. `gh run view --log` and
-`--log-failed` read a run's log archive from `results-receiver.actions.githubusercontent.com`, and
+through the tunnel; under a list of sites, list those hosts. `gh run view --log` and `--log-failed`
+read a run's log archive from `results-receiver.actions.githubusercontent.com`, and
 `gh release download` reads an asset from `release-assets.githubusercontent.com`.
 
 GitHub names the next page of a repository's listing by the repository's number, which no grant
@@ -592,8 +589,8 @@ and Python at the same list.
 - Every request the guest makes to any of them over HTTPS reaches the broker. What the grant covers
   is served with the key. A read no grant covers, a release download, a clone of a public repository
   the grant does not list or an install script's read through the API, is sent on with no credential
-  at all, when the VM's tunnel could reach that name itself: under `internet`, or under `restricted`
-  with the name in `tunnel`. A redirect in its answer comes back for the guest to follow through the
+  at all, when the VM's tunnel could reach that name itself: under `"internet"`, or with the name in
+  the VM's list of sites. A redirect in its answer comes back for the guest to follow through the
   tunnel. Anything else, a write no grant covers among it, is refused with the reason.
 - `.igloo/tls/` is made again when it no longer covers the names the broker answers, or is within 30
   days of expiring after ten years. Delete it to have it made again; the next launch rebuilds the
@@ -648,7 +645,7 @@ A Runpod key reaches the whole account, so the bounds that matter most are Runpo
   agent spend.
 - **What a pod does.** A pod is a machine with its own network. What the guest puts in a template, a
   container image, a start command, environment variables, goes wherever the pod sends it, so under
-  `restricted` a pod is a way around the VM's [network mode](network.md#network-modes).
+  a list of sites a pod is a way around the VM's [network mode](network.md#network-modes).
 - **What the account holds.** A read through either API returns what the account holds in plain
   text, an environment variable of any template, pod or endpoint among it, and a GraphQL query reads
   whatever a query can. Keep a value that matters in a Runpod secret, which no read returns, and
@@ -699,7 +696,7 @@ can be called from the VM through the broker. It is not a credential, so it is d
 
 ```nix
 {
-  network = "restricted";
+  network = [ ];
   modelServers.llama-swap.port = 8080;
 }
 ```
@@ -750,8 +747,8 @@ is read the way a credential's [source](#sources) is, under the same rules.
 - **Key:** with `key`, the broker sends it as a bearer token; without, it sends no credential. The
   guest's own `Authorization` is dropped either way. A server answering `401` comes back as a `403`
   saying it wants a key.
-- **Network mode:** refused under `none`. Under `restricted` with no `tunnel`, the server is all the
-  VM reaches.
+- **Network mode:** refused under `"none"`. Under `network = [ ];`, the server is all the VM
+  reaches.
 - **Landlock:** the broker may connect to the server's port as well as to 443 and 53. That applies
   to the port on every address; the broker's own code is what keeps it to loopback.
 - **In the guest:** the server's base URL is `http://127.0.0.1:3128/local/<name>/v1`.
@@ -772,7 +769,7 @@ server is the server's to decide:
   `http(s)` URL, in a chat message or an embedding or reranking input, when it runs with a
   multimodal projector (`--mmproj`); from build b12340 it refuses local and private addresses unless
   it runs with `--media-allow-private-urls`. llama-swap sends a model listed under its `peers` to
-  the remote server named there. Under `restricted`, workspace data can leave that way. Run the
+  the remote server named there. Under a list of sites, workspace data can leave that way. Run the
   server without these if that matters.
 - **Files.** llama-server run with `--media-path` reads a file under that directory, on this
   machine, for a `file://` URL in the same places, and gives it to the model. Run it without
@@ -828,9 +825,9 @@ provider's own tools**: a request may ask for web search, web fetch, code execut
 connector, use OpenRouter's plugins or a `:online` model, or give an image by URL for the provider
 to download, under every [network mode](network.md#network-modes).
 
-What a provider does on a model's behalf is the provider's. Under `restricted` that means workspace
-data can leave through a provider-side tool to any address, past the destinations `tunnel` lists.
-Turn those tools off in the provider's settings or the agent's own if that matters.
+What a provider does on a model's behalf is the provider's. Under a list of sites that means
+workspace data can leave through a provider-side tool to any address, past the sites listed. Turn
+those tools off in the provider's settings or the agent's own if that matters.
 
 On every brokered request:
 
@@ -853,7 +850,7 @@ On every brokered request:
   over TLS and names no host in its path, so the host it was sent to is read instead, and only the
   names the project's grants reach are answered.
 - A read no rule covers at a name the broker answers, a `GET` or `HEAD` or git's fetch, goes on
-  without any credential where the project's `tunnel` reaches that name, as it would have had the
+  without any credential where the project's `network` reaches that name, as it would have had the
   broker not answered it; so does a read a profile's `deny` rule matches. Where the tunnel does not
   reach the name it is refused, as is a write no rule covers.
 - The response passes back with its status and body. On a profile's host or a model server, its
@@ -946,7 +943,7 @@ A project that brokers an Anthropic key uses it for all its Anthropic traffic: t
 `api.anthropic.com` for the guest, and Claude Code leaves a subscription login unused while
 `ANTHROPIC_API_KEY` is set. A project that wants the subscription does not broker the key.
 
-An agent's upstream needs no `tunnel` entry, even under `restricted`. The broker reaches it itself.
+An agent's upstream needs no listing, even under a list of sites. The broker reaches it itself.
 
 Each refusal is recorded in the broker's log, with its reason.
 [`igloo log`](getting-started.md#igloo-log) shows it, on the host:
@@ -970,8 +967,8 @@ for each tunnel, with the destination it asked for. It never contains a credenti
 An agent logged in with its own account from inside the guest — a subscription login, an OAuth token
 — is outside all of this. Its tokens are in `/root`, which persists on the host in `.igloo/home/`,
 and its requests go through the tunnel rather than the broker. Everything in the guest can read
-those tokens, which is the same exposure as `deliver`. Under `restricted` it needs its provider's
-hosts in `tunnel`; under `none` it cannot reach them at all.
+those tokens, which is the same exposure as `deliver`. Under a list of sites it needs its provider's
+hosts listed; under `"none"` it cannot reach them at all.
 
 Listing only the provider's hosts narrows where a token can be sent, but does not contain it. Inside
 the tunnel the connection is TLS to the provider, so a request using a token read from the guest
@@ -986,9 +983,9 @@ that way, since it never enters the guest.
   a login, so a service whose key works only that way is out of reach.
 - Each of igloo's profiles serves only the endpoints listed. Anthropic's model listing, and file and
   batch endpoints, are not served.
-- `restricted` stops at the provider. A model call can have the provider fetch a URL, search the web
-  or connect to an MCP server, and the provider reaches any address it likes, so workspace data can
-  leave that way.
+- A list of sites stops at the provider. A model call can have the provider fetch a URL, search the
+  web or connect to an MCP server, and the provider reaches any address it likes, so workspace data
+  can leave that way.
 - Claude Code through `anthropic-messages` is untested against Anthropic itself. The broker passes
   its requests on as described above, but none has yet been sent to Anthropic with a real key, so it
   may not work.
@@ -1006,12 +1003,12 @@ that way, since it never enters the guest.
   and through the REST API writes only what its sets list. Its GraphQL API, where `graphql` is
   chosen, is passed with the token, and the grant does not bound what a query reads or writes.
 - With a `github` grant, nothing in the guest reaches the hosts its sets reach but through the
-  broker. Under `restricted` without them in `tunnel`, that means only the repositories listed: a
-  release download from `github.com`, a clone of any other repository, or an anonymous read through
-  the API, is refused.
-- Under `restricted`, one job's log, read through the API at `actions/jobs/<id>/logs`, is out of
+  broker. Under a list of sites without them, that means only the repositories listed: a release
+  download from `github.com`, a clone of any other repository, or an anonymous read through the API,
+  is refused.
+- Under a list of sites, one job's log, read through the API at `actions/jobs/<id>/logs`, is out of
   reach. GitHub redirects it to one of a set of numbered storage hosts,
-  `productionresultssa<n>.blob.core.windows.net`, which differs from job to job, and `tunnel` names
+  `productionresultssa<n>.blob.core.windows.net`, which differs from job to job, and a list names
   hosts exactly. A whole run's log archive comes from one host that can be listed.
 - An escaped `/` in a path is taken only where a rule's last `**` covers it. For `github`, every
   read is under `repos/<owner>/<repo>/**`, so `branches/feature%2Fx` is read, but a rule of another
@@ -1021,15 +1018,15 @@ that way, since it never enters the guest.
   Bun read `NODE_EXTRA_CA_CERTS`, and certifi `NIX_SSL_CERT_FILE`, which the guest sets; point any
   other at `/etc/ssl/certs/ca-certificates.crt`.
 - With a grant of a profile, nothing in the guest reaches its hosts but through the broker: a read
-  no rule covers goes without the key where `tunnel` reaches the host, and is refused where it does
+  no rule covers goes without the key where `network` reaches the host, and is refused where it does
   not.
 - `runpod` reaches a pod by its API alone: a command runs in it through `POST v2/pods/<id>/exec`,
   and waits at most 25 seconds for it. SSH to a pod uses port 22 at an address, which the
   [tunnel](network.md#the-tunnel) does not carry, so `runpodctl ssh` does not connect, and neither
   do `runpodctl send` and `receive`, whose relays are on other ports. A pod's HTTP ports, at
-  `<pod>-<port>.proxy.runpod.net`, are reached through the tunnel under `internet`, and under
-  `restricted` only by listing each pod's name, since `tunnel` takes no wildcards. A network
-  volume's S3 API takes keys of its own, which sign each request, so the broker cannot hold them.
+  `<pod>-<port>.proxy.runpod.net`, are reached through the tunnel under `internet`, and under a list
+  of sites only by listing each pod's name, since a list takes no wildcards. A network volume's S3
+  API takes keys of its own, which sign each request, so the broker cannot hold them.
 - `runpod` refuses every GraphQL mutation, so a client that writes through GraphQL is refused where
   the REST API would have done the same write: `runpodctl serverless create`, among others
   ([`runpod`](#runpod)).

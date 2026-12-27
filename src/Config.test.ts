@@ -53,7 +53,7 @@ const composed = (input: Input): Config.Policy =>
 
 /** `composed`, for a user layer that lets a VM reach the network, which one with a brokered credential has to. */
 const online = (input: Input): Config.Policy =>
-  composed({ ...input, user: { network: 'restricted', ...input.user } })
+  composed({ ...input, user: { network: [], ...input.user } })
 
 const notes = (input: Input): readonly string[] =>
   Result.getOrThrow(Config.compose(layers(input))).notes
@@ -170,28 +170,23 @@ describe('Config.compose', () => {
       composed({ project: { network: 'none' }, user: { network: 'internet' } }).network,
       'none',
     )
-  })
-
-  it('refuses a project request that exceeds the ceiling, naming both files', () => {
-    const message = refused({ project: { network: 'internet' }, user: { networkCeiling: 'none' } })
-    assert.include(message, projectPolicyPath)
-    assert.include(message, userPolicyName)
-    assert.include(message, 'narrow the ceiling, not widen it')
-  })
-
-  it('lets a project narrow the ceiling', () => {
+    // A list is replaced whole, not merged: what a project reaches is read in
+    // one file.
+    assert.deepStrictEqual(
+      composed({ project: { network: ['pypi.org'] }, user: { network: ['registry.npmjs.org'] } })
+        .tunnel,
+      ['pypi.org'],
+    )
     assert.strictEqual(
-      composed({ project: { network: 'none' }, user: { networkCeiling: 'none' } }).network,
-      'none',
+      composed({ project: { network: 'internet' }, user: { network: ['pypi.org'] } }).tunnel,
+      'any',
     )
   })
 
-  it('reaches nothing under a ceiling alone, which bounds a choice and is not one', () => {
-    for (const networkCeiling of ['none', 'restricted', 'internet']) {
-      const policy = composed({ project: {}, user: { networkCeiling } })
-      assert.strictEqual(policy.network, 'none', networkCeiling)
-      assert.deepStrictEqual(policy.tunnel, [], networkCeiling)
-    }
+  it("gives a project the user layer's list when it sets none", () => {
+    assert.deepStrictEqual(composed({ project: {}, user: { network: ['pypi.org'] } }).tunnel, [
+      'pypi.org',
+    ])
   })
 
   it('takes the network from whichever layer sets it', () => {
@@ -199,95 +194,69 @@ describe('Config.compose', () => {
     assert.strictEqual(composed({ project: {}, user: { network: 'internet' } }).tunnel, 'any')
   })
 
+  it('tunnels to exactly the sites listed, and to nothing under none', () => {
+    const listed = composed({ project: { network: ['pypi.org', 'files.pythonhosted.org'] } })
+    assert.deepStrictEqual(listed.network, ['pypi.org', 'files.pythonhosted.org'])
+    assert.deepStrictEqual(listed.tunnel, ['pypi.org', 'files.pythonhosted.org'])
+    assert.deepStrictEqual(composed({ project: { network: [] } }).tunnel, [])
+    assert.deepStrictEqual(composed({ project: { network: 'none' } }).tunnel, [])
+  })
+
+  it('keeps a site as it was written, whatever its case', () => {
+    assert.deepStrictEqual(composed({ project: { network: ['PyPI.org'] } }).tunnel, ['PyPI.org'])
+  })
+
+  it('takes a host and nothing that is not one', () => {
+    for (const host of ['https://pypi.org', 'pypi.org:443', '*.pypi.org', 'pypi.org/simple']) {
+      assert.include(refused({ project: { network: [host] } }), 'is not a hostname', host)
+      assert.include(refused({ user: { network: [host] } }), 'is not a hostname', host)
+    }
+  })
+
+  it('refuses a network that is neither word nor list, saying what it may be', () => {
+    for (const network of ['all', 443, { sites: ['pypi.org'] }, [443]]) {
+      const message = refused({ project: { network } })
+      assert.include(message, projectPolicyPath)
+    }
+    assert.include(refused({ project: { network: 'all' } }), 'a list of sites')
+  })
+
   it('says how to let a VM reach the network when nothing chose, and only then', () => {
     const [said, ...others] = notes({ project: {} })
     assert.deepStrictEqual(others, [])
     assert.include(said, 'network = "internet";')
+    assert.include(said, 'network = [ "pypi.org"')
     assert.include(said, projectPolicyPath)
     assert.include(said, userPolicyName)
     // A project with no policy file is where this matters most.
     const bare = Config.compose({ ...layers({}), projectRoot })
     assert.deepStrictEqual(Result.getOrThrow(bare).notes, [said ?? ''])
-    // Never a line the ceiling would refuse.
-    const [bounded] = notes({ project: {}, user: { networkCeiling: 'restricted' } })
-    assert.include(bounded, 'network = "restricted";')
-    assert.notInclude(bounded, 'internet')
 
     for (const chosen of [
       { project: { network: 'none' } },
       { project: {}, user: { network: 'none' } },
       { project: {}, user: { network: 'internet' } },
-      { project: {}, user: { networkCeiling: 'none' } },
+      { project: { network: ['pypi.org'] } },
     ]) {
       assert.deepStrictEqual(notes(chosen), [])
     }
   })
 
-  it('refuses what needs a network where nothing chose one, and says that is why', () => {
-    const message = refused({
-      project: { tunnel: ['pypi.org'] },
-      user: { tunnelCeiling: ['pypi.org'] },
-    })
+  it('refuses what needs the broker where nothing chose a network, and says that is why', () => {
+    const message = refused({ project: { modelServers: { 'llama-swap': { port: 8080 } } } })
     assert.include(message, 'nothing sets `network`')
-    assert.include(message, 'network = "restricted"')
-    assert.include(
-      refused({
-        project: { network: 'none', tunnel: ['pypi.org'] },
-        user: { tunnelCeiling: ['pypi.org'] },
-      }),
-      '`network = "none"` reaches nothing',
-    )
+    assert.include(message, 'network = [ ];')
   })
 
-  it('refuses a user default above the same file’s ceiling', () => {
-    assert.include(
-      refused({ user: { network: 'internet', networkCeiling: 'none' } }),
-      "the same layer's own",
-    )
-  })
-
-  it('accepts restricted, as a mode and as a ceiling', () => {
-    assert.strictEqual(composed({ user: { network: 'restricted' } }).network, 'restricted')
-    assert.strictEqual(
-      composed({ project: { network: 'restricted' }, user: { networkCeiling: 'restricted' } })
-        .network,
-      'restricted',
-    )
-    assert.strictEqual(composed({ project: { network: 'restricted' } }).network, 'restricted')
-  })
-
-  it('ranks restricted between none and internet', () => {
-    // "These destinations or nothing" is a different answer from "any public
-    // name", so a ceiling of restricted has to refuse internet — and it has to
-    // permit none, which reaches strictly less.
-    assert.include(
-      refused({ project: { network: 'internet' }, user: { networkCeiling: 'restricted' } }),
-      'narrow the ceiling, not widen it',
-    )
-    assert.strictEqual(
-      composed({ project: { network: 'none' }, user: { networkCeiling: 'restricted' } }).network,
-      'none',
-    )
-    assert.strictEqual(
-      composed({ project: { network: 'restricted' }, user: { networkCeiling: 'internet' } })
-        .network,
-      'restricted',
-    )
-  })
-
-  it('says so when restricted reaches nothing at all', () => {
-    // No NIC, no destination and no grant is `none` wearing another word, and
-    // the way someone finds that out otherwise is an agent that cannot reach
-    // anything.
-    const said = notes({ project: { network: 'restricted' }, user: {} })
+  it('says so when an empty list reaches nothing at all, naming the file that set it', () => {
+    // No NIC, no site and no grant is `none` wearing another word, and the way
+    // someone finds that out otherwise is an agent that cannot reach anything.
+    const said = notes({ project: { network: [] }, user: {} })
     assert.isTrue(said.some(note => note.includes('reaches nothing at all')))
-    assert.deepStrictEqual(
-      notes({
-        project: { network: 'restricted', tunnel: ['pypi.org'] },
-        user: { tunnelCeiling: ['pypi.org'] },
-      }),
-      [],
-    )
+    assert.isTrue(said.some(note => note.startsWith(projectPolicyPath)))
+    const fromUser = notes({ project: {}, user: { network: [] } })
+    assert.isTrue(fromUser.some(note => note.startsWith(`${userPolicyName}:`)))
+    assert.deepStrictEqual(notes({ project: { network: ['pypi.org'] } }), [])
   })
 
   it("lets a project replace the user layer's sizes, and keeps the ones it leaves", () => {
@@ -322,21 +291,18 @@ describe('Config.compose', () => {
     assert.include(refused({ project: { mem: 8192 }, user: { mem: 2048 } }), userPolicyName)
   })
 
-  it('tells a project that a ceiling belongs in the user layer', () => {
-    for (const values of [{ networkCeiling: 'none' }, { tunnelCeiling: ['pypi.org'] }]) {
-      const message = refused({ project: values })
-      assert.include(message, projectPolicyPath)
-      assert.include(message, `it belongs in ${userPolicyName}`)
-      assert.include(message, 'a project raising its own ceiling is not a ceiling')
-    }
+  it("tells the user layer that a project's own setting belongs in the project", () => {
+    const message = refused({ user: { ports: [8080] } })
+    assert.include(message, userPolicyName)
+    assert.include(message, "is a project's own")
   })
 
   it('names what a layer may set when it sees a setting it does not know', () => {
     const message = refused({ project: { netowrk: 'none' } })
     assert.include(message, 'unknown policy setting `netowrk`')
     assert.include(message, 'network')
-    // The user layer's extra settings are not offered to a project.
-    assert.notInclude(message, 'networkCeiling')
+    // A project's own settings are not offered to the user layer.
+    assert.notInclude(refused({ user: { netowrk: 'none' } }), 'ports')
   })
 
   it('says a removed setting is gone, rather than that it is unknown', () => {
@@ -345,6 +311,29 @@ describe('Config.compose', () => {
     const message = refused({ user: { dnsServer: '1.1.1.1#one.one.one.one' } })
     assert.include(message, 'is no longer a setting')
     assert.include(message, 'Delete the line')
+  })
+
+  it('tells a file with the ceilings or the tunnel what replaces them', () => {
+    for (const values of [{ networkCeiling: 'restricted' }, { tunnelCeiling: ['pypi.org'] }]) {
+      for (const message of [refused({ user: values }), refused({ project: values })]) {
+        assert.include(message, 'is no longer a setting')
+        assert.include(message, 'Delete the line')
+      }
+    }
+    // The whole replacement, for the pair that becomes one line.
+    const message = refused({
+      project: { network: 'restricted', tunnel: ['pypi.org', 'files.pythonhosted.org'] },
+    })
+    assert.include(message, '`tunnel` is no longer a setting')
+    assert.include(message, 'network = [ "pypi.org" "files.pythonhosted.org" ];')
+    assert.include(
+      refused({ project: { network: 'internet', tunnel: ['pypi.org'] } }),
+      'had no effect under',
+    )
+    const alone = refused({ project: { network: 'restricted' } })
+    assert.include(alone, 'is now the list of sites itself')
+    assert.include(alone, 'network = [ ];')
+    assert.include(refused({ user: { network: 'restricted' } }), userPolicyName)
   })
 
   it('rejects a mem that hangs QEMU, and values of the wrong shape', () => {
@@ -870,7 +859,7 @@ describe('Config.compose: grants', () => {
   it('refuses a brokered credential under none, which would reach its upstream', () => {
     const message = refused({ project: { network: 'none' }, user: brokered() })
     assert.include(message, 'GITHUB_TOKEN is brokered')
-    assert.include(message, 'network = "restricted"')
+    assert.include(message, 'network = [ ];')
   })
 
   it('carries the grant through to the launch path: its repositories, and each one’s sets', () => {
@@ -882,7 +871,6 @@ describe('Config.compose: grants', () => {
       },
     })
     assert.strictEqual(grant?.profile, 'github')
-    assert.strictEqual(grant?.definedBy, 'igloo')
     assert.deepStrictEqual(grant?.placeholders, ['GH_TOKEN'])
     assert.deepStrictEqual(grant?.repository, { ignoreCase: true, segments: 2 })
     assert.deepStrictEqual(grant?.repos, {
@@ -1134,7 +1122,6 @@ describe('Config.compose: grants', () => {
   it('carries a model grant through as the rules of the sets it chose, and where they are', () => {
     const [secret] = online({ project: {}, user: calling() }).secrets
     assert.deepStrictEqual(secret?.mode === 'broker' ? secret.grant : undefined, {
-      definedBy: 'igloo',
       hosts: {
         'api.anthropic.com': {
           allow: [
@@ -1289,84 +1276,6 @@ describe('Config.compose: grants', () => {
     assert.include(message, 'are both brokered for the runpod profile')
     assert.include(message, 'A request names no credential')
     assert.notInclude(message, 'repository')
-  })
-})
-
-/**
- * The tunnel is an authorization rather than a posture, so its default is the
- * opposite of `network`'s: a project reaches exactly what it lists, and the
- * ceiling is the whole of what may be listed.
- */
-describe('Config.compose: tunnel destinations', () => {
-  const ceiling = { tunnelCeiling: ['pypi.org', 'files.pythonhosted.org', 'registry.npmjs.org'] }
-
-  const restricted = { network: 'restricted' }
-
-  it('gives a project what it listed, and only that', () => {
-    assert.deepStrictEqual(
-      composed({ project: { ...restricted, tunnel: ['pypi.org'] }, user: ceiling }).tunnel,
-      ['pypi.org'],
-    )
-  })
-
-  it('gives a project that listed nothing no tunnel at all', () => {
-    // The ceiling is what may be asked for, not what is granted — otherwise
-    // adding a host for one project would widen every other project's egress.
-    assert.deepStrictEqual(composed({ project: restricted, user: ceiling }).tunnel, [])
-  })
-
-  it('gives internet any public name, and says a list there decides nothing', () => {
-    const input = { project: { network: 'internet', tunnel: ['pypi.org'] }, user: ceiling }
-    assert.strictEqual(composed(input).tunnel, 'any')
-    assert.isTrue(notes(input).some(note => note.includes('has no effect')))
-  })
-
-  it('refuses a list under none, rather than tunnelling past it', () => {
-    const message = refused({ project: { network: 'none', tunnel: ['pypi.org'] }, user: ceiling })
-    assert.include(message, 'reaches nothing')
-    assert.include(message, 'network = "restricted"')
-  })
-
-  it('gives none nothing to tunnel to', () => {
-    assert.deepStrictEqual(composed({ project: { network: 'none' }, user: ceiling }).tunnel, [])
-  })
-
-  it('refuses a destination outside the ceiling, naming both files', () => {
-    const message = refused({ project: { tunnel: ['evil.example'] }, user: ceiling })
-    assert.include(message, projectPolicyPath)
-    assert.include(message, userPolicyName)
-    assert.include(message, 'narrow the ceiling, not widen it')
-  })
-
-  it('says where to put it when no ceiling exists at all', () => {
-    const message = refused({ project: { tunnel: ['pypi.org'] }, user: {} })
-    assert.include(message, 'sets no `tunnelCeiling`')
-    assert.include(message, 'tunnelCeiling = [ "pypi.org" ]')
-  })
-
-  it('keeps each half in the file it belongs to', () => {
-    assert.include(refused({ project: { tunnelCeiling: ['pypi.org'] } }), 'is not a ceiling')
-    assert.include(
-      refused({ project: {}, user: { tunnel: ['pypi.org'] } }),
-      "is a project's own request",
-    )
-  })
-
-  it('takes a host and nothing that is not one', () => {
-    for (const host of ['https://pypi.org', 'pypi.org:443', '*.pypi.org', 'pypi.org/simple']) {
-      const message = refused({ user: { tunnelCeiling: [host] } })
-      assert.include(message, 'is not a hostname', host)
-    }
-  })
-
-  it('matches a destination however it is capitalised', () => {
-    assert.deepStrictEqual(
-      composed({
-        project: { ...restricted, tunnel: ['PyPI.org'] },
-        user: { tunnelCeiling: ['pypi.org'] },
-      }).tunnel,
-      ['PyPI.org'],
-    )
   })
 })
 
@@ -1556,20 +1465,14 @@ describe('Config.compose: modelServers', () => {
     }
   })
 
-  it('refuses a server under none, and reaches it under restricted with nothing else', () => {
+  it('refuses a server under none, and reaches it under an empty list with nothing else', () => {
     const message = refused({ project: { ...ownServer(), network: 'none' } })
     assert.include(message, '`modelServers.llama-swap` is reached through the broker')
-    assert.include(message, 'network = "restricted"')
-    // The server is what a restricted VM with no destination reaches, so it is
-    // not `none` wearing another word.
-    assert.deepStrictEqual(
-      notes({ project: { ...ownServer(), network: 'restricted' }, user: {} }),
-      [],
-    )
-    assert.deepStrictEqual(
-      composed({ project: { ...ownServer(), network: 'restricted' } }).tunnel,
-      [],
-    )
+    assert.include(message, 'network = [ ];')
+    // The server is what an empty list reaches, so it is not `none` wearing
+    // another word.
+    assert.deepStrictEqual(notes({ project: { ...ownServer(), network: [] }, user: {} }), [])
+    assert.deepStrictEqual(composed({ project: { ...ownServer(), network: [] } }).tunnel, [])
   })
 })
 
@@ -1617,7 +1520,6 @@ describe('Config.compose, on profiles', () => {
       'EXAMPLE',
     )
     assert.deepStrictEqual(grant, {
-      definedBy: 'project',
       hosts: {
         'api.example.com': {
           allow: [{ method: ['GET', 'HEAD'], path: 'v1/**', set: 'read' }],
@@ -1644,7 +1546,6 @@ describe('Config.compose, on profiles', () => {
       'api.example.com',
       'uploads.example.com',
     ])
-    assert.strictEqual(grantNamed(asked, 'EXAMPLE')?.definedBy, 'user')
     const shared = online({
       project: {},
       user: {
@@ -1662,7 +1563,6 @@ describe('Config.compose, on profiles', () => {
       project: { secrets: { RUNPOD: granting('runpod', ['read'], ['api.example.com']) } },
       user: { profiles: { runpod: exampleProfile() } },
     })
-    assert.strictEqual(grantNamed(replaced, 'RUNPOD')?.definedBy, 'user')
     assert.deepStrictEqual(Object.keys(grantNamed(replaced, 'RUNPOD')?.hosts ?? {}), [
       'api.example.com',
     ])
@@ -2152,45 +2052,6 @@ describe('Config.compose, on a profile’s definition', () => {
       refused({ project: { profiles: { github: exampleProfile() } } }),
       "`profiles.github` is one of igloo's already",
     )
-  })
-})
-
-describe('Config.compose, on a profile under a restricted ceiling', () => {
-  const ceiling = (hosts: readonly string[]) => ({
-    networkCeiling: 'restricted',
-    profiles: { example: exampleProfile() },
-    tunnelCeiling: hosts,
-  })
-  const project = { secrets: { EXAMPLE: granting('example', ['read'], ['api.example.com']) } }
-
-  it('takes a profile whose hosts the ceiling lists', () => {
-    assert.isDefined(grantNamed(online({ project, user: ceiling(['api.example.com']) }), 'EXAMPLE'))
-  })
-
-  it('refuses one whose host it does not, naming both files', () => {
-    const message = refused({ project, user: ceiling(['pypi.org']) })
-    assert.include(message, `${projectPolicyPath}: \`secrets.EXAMPLE\` grants the example profile`)
-    assert.include(message, `that ${userPolicyName} defines`)
-    assert.include(message, `${userPolicyName} sets \`networkCeiling = "restricted"\``)
-    assert.include(message, 'api.example.com not in its `tunnelCeiling` (pypi.org)')
-  })
-
-  it('exempts a profile igloo ships, and holds the user layer’s replacement of one to it', () => {
-    const runpod = {
-      secrets: {
-        RUNPOD: granting('runpod', ['read', 'invoke'], ['api.runpod.io', 'api.runpod.ai']),
-      },
-    }
-    assert.strictEqual(
-      grantNamed(online({ project: runpod, user: { networkCeiling: 'restricted' } }), 'RUNPOD')
-        ?.definedBy,
-      'igloo',
-    )
-    const replaced = refused({
-      project: { secrets: { RUNPOD: granting('runpod', ['read'], ['api.example.com']) } },
-      user: { ...ceiling([]), profiles: { runpod: exampleProfile() } },
-    })
-    assert.include(replaced, 'grants the runpod profile that')
   })
 })
 

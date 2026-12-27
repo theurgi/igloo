@@ -203,7 +203,7 @@ reported as [`SECURITY.md`](SECURITY.md) says. Where one has a limit, it says so
 
 ### Policy never comes from the workspace
 
-What a VM may do — its network mode and tunnel destinations, published ports, credentials and their
+What a VM may do — its network and the sites it lists, published ports, credentials and their
 grants, model servers, memory and CPUs — is read from two files only: the user layer's
 `igloo-policy.nix`, in the directory `IGLOO_USER_LAYER` names, which home-manager builds into the
 store, and the project's, at the project root beside `workspace/` rather than in it. A policy file
@@ -212,14 +212,12 @@ project inside another project's `workspace/` or `.igloo/home/`, whose guest cou
 marker and the policy beside it (`Project.find`, and `Project.init` before it makes one). So is a
 project whose `workspace/` or `.igloo/home/` is a link: its guest writes wherever the link leads,
 below no marker `Project.find` could weigh, so `up`, `attach` and `init` refuse it
-(`Project.refuseLinkedShares`). A project cannot set the ceilings, which are the user layer's alone,
-or ask for a network mode or a tunnel destination above a ceiling the user layer set
-(`Config.compose`, through `settings` and `checkKeys`). Memory, CPUs and the broker's memory are the
-user layer's defaults, which a project's file replaces with no bound: that file is outside the
-workspace, so the guest cannot write it, and whoever does owns the machine the VM runs on
-(`Config.compose`, through `readSize`). A credential or a model server the user layer declares
-reaches only the projects its `projects` lists (`Config.compose`). Which directories are shared is
-not a setting (`Spec.fromConfig`, `mkRunner`).
+(`Project.refuseLinkedShares`). Memory, CPUs, the broker's memory, the network and the upstream
+proxy are the user layer's defaults, which a project's file replaces with no bound: that file is
+outside the workspace, so the guest cannot write it, and whoever does owns the machine the VM runs
+on (`Config.compose`, through `settings`, `readSize` and `readNetwork`). A credential or a model
+server the user layer declares reaches only the projects its `projects` lists (`Config.compose`).
+Which directories are shared is not a setting (`Spec.fromConfig`, `mkRunner`).
 
 What a brokered credential may do at a service is a profile, `profiles` in either layer, beneath
 which igloo's own sit, read from its package rather than from any layer (`Profiles.shipped`). The
@@ -245,10 +243,10 @@ what is in the VM, not what the VM may do.
 Under every network mode. `microvm.interfaces` and `microvm.forwardPorts` are pinned empty, and QEMU
 runs in a network namespace of its own, with no interface but loopback, able to open Unix sockets
 and nothing else (`Systemd.Hypervisor`). Everything that leaves the guest goes through the broker,
-over the tether. `none`, `restricted` and `internet` differ only in what the broker allows:
-`Config.compose` turns the mode into the tunnel's scope and refuses a brokered credential, a model
-server or a tunnel destination under `none`, and `Spec.fromConfig` starts a broker only for a VM
-with a grant or somewhere to tunnel to. The broker does not know the network mode. A container in a
+over the tether. `"none"`, a list of sites and `"internet"` differ only in what the broker allows:
+`Config.compose` turns `network` into the tunnel's scope and refuses a brokered credential or a
+model server under `"none"`, and `Spec.fromConfig` starts a broker only for a VM with a grant or
+somewhere to tunnel to. The broker is given the scope, not how it was written. A container in a
 guest with `igloo.containers` reaches the same tunnel, at a second address on the guest's loopback
 (`nix/containers.nix`), and so nothing the guest's root does not.
 
@@ -410,9 +408,9 @@ connection, so that no byte past the stated length reaches the upstream, which w
 start of another request (`uploadLength`, `heldTo`). `headerTimeoutMs` ends a request whose upstream
 has not answered in time, a body that never ends among them; every request a profile serves is given
 the long wait. What a provider does for a model, its hosted tools included, is the provider's, so
-under `restricted` workspace data can leave through one to any address. So is what a cloud account
-runs: a pod the guest creates reaches whatever its own network does, with whatever the guest put in
-it.
+under a list of sites workspace data can leave through one to any address. So is what a cloud
+account runs: a pod the guest creates reaches whatever its own network does, with whatever the guest
+put in it.
 
 The broker takes no proxy from its environment, which is empty (`Systemd.start`). With
 `upstreamProxy` in the policy, that proxy, read from its command line (`parseUpstreamProxy`),
@@ -433,7 +431,7 @@ not a host of the grants (`tlsNames`), and dials it on 443 through the proxy (`s
 ### The tunnel reaches only public addresses, on port 443, unless its proxy resolves the name
 
 The tunnel carries `CONNECT` and nothing else: to port 443, and to a hostname, never an address or a
-pattern (`parseConnect`). Under `restricted` the name has to be one the policy lists, matched
+pattern (`parseConnect`). Under a list of sites the name has to be one the policy lists, matched
 exactly, with no wildcard or suffix match (`allowTunnel`); under `internet`, any name. Every address
 the name resolves to is then judged as an address: none in a loopback, private, link-local,
 carrier-grade NAT, benchmarking, multicast or reserved range, none of those carried in an IPv6
@@ -443,7 +441,7 @@ host's own (`isHostAddress`). The connection is made to an address that was chec
 name again (`publicDestinations`). What the tunnel carries is TLS the broker cannot read, and
 nothing is injected.
 
-Under `restricted`, the session is also held to the listed name. A CDN serves many sites from the
+Under a list of sites, the session is also held to the listed name. A CDN serves many sites from the
 same addresses and picks one by the server name in the TLS ClientHello, so the guest's bytes are
 held until a whole hello has arrived, across records and segments, and sent on only if its
 `server_name` is the `CONNECT` host, whatever its case, a trailing dot aside (`readClientHello`,
@@ -464,11 +462,11 @@ With an upstream proxy, each connection is made through it (`dial`). Under `sock
 still resolved on this host and each address judged as above, and the proxy is handed an address
 that passed. Under `http://`, `https://` and `socks5h://` the proxy resolves the name, on its own
 network, and is handed the name, so no address is known here to check: the name checks hold
-(`allowTunnel`, and under `restricted` the ClientHello's), and the address check is the proxy's,
-which does none of these. `localhost` and the names beneath it are refused, since they name the
-proxy's own machine (`serveTunnel`). So under `restricted` a listed name reaches whatever it
-resolves to at the proxy, and under `internet` the guest reaches any name the proxy can: behind a
-company's proxy, its internal sites, and with a proxy on this host, this host's own services on 443.
+(`allowTunnel`, and under a list the ClientHello's), and the address check is the proxy's, which
+does none of these. `localhost` and the names beneath it are refused, since they name the proxy's
+own machine (`serveTunnel`). So under a list a listed name reaches whatever it resolves to at the
+proxy, and under `internet` the guest reaches any name the proxy can: behind a company's proxy, its
+internal sites, and with a proxy on this host, this host's own services on 443.
 
 The one exception is a host the broker's grants reach, `tlsNames`: each host of a profile grant. A
 `CONNECT` to one is not tunnelled anywhere: whatever the destinations, it is joined to the broker's
@@ -481,9 +479,7 @@ constraints limit it to every host of a profile igloo ships, whether granted or 
 certificate nor the authority, and to the hosts of the user layer's and the project's profiles that
 the project's grants reach, so a change to those makes both again (`index.ts`'s `specFor`). Its key
 is deleted once it has signed (`Tls.ensure`), so what the project keeps can answer those hosts to
-its own guest and sign nothing. A profile's hosts are reached whatever the destinations list, so
-under a user layer's `restricted` ceiling each has to be in its `tunnelCeiling`, but for a profile
-igloo ships, as it ships it (`Config.compose`).
+its own guest and sign nothing. A profile's hosts are reached whatever the sites listed.
 
 **Held by:** `broker.ts`: `parseConnect`, `allowTunnel`, `isReachableAddress`, `isHostAddress`,
 `publicDestinations`, `serveTunnel`, `serveTls`, `dial`; `Tls.ensure`.

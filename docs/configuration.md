@@ -170,8 +170,8 @@ saying to set one.
   from the cache once the tunnel is open, a second or two after the guest is up. Until then a
   devshell that needs it fails to load. `journalctl -u igloo-store-reconcile` shows what was
   fetched, and what could not be: a path the host built rather than fetched is in no cache.
-- **What it reaches.** Nix fetches through the [tunnel](network.md#the-tunnel). Under `restricted`,
-  list `cache.nixos.org` in `tunnel`. A flake input from GitHub needs `github.com` and
+- **What it reaches.** Nix fetches through the [tunnel](network.md#the-tunnel). Under a list of
+  sites, list `cache.nixos.org`. A flake input from GitHub needs `github.com` and
   `codeload.github.com`, and `api.github.com` as well when it names a branch rather than a revision.
   A nixpkgs revision the cache holds comes from the cache, and needs none of the three.
 - **It is the guest's.** Root in the guest can change any file in its store, the closure's included:
@@ -198,9 +198,9 @@ Without a disk, `igloo up` stops with a message saying to set one.
   `/persist/containers`, and are still there after `igloo down` and `igloo up`. A container that was
   running is stopped. `docker system prune` frees what is no longer used.
 - **What it reaches.** An image is pulled, and a container connects, through the
-  [tunnel](network.md#the-tunnel), so both reach what the guest reaches. Under `restricted`, Docker
-  Hub needs `registry-1.docker.io`, `auth.docker.io` and `production.cloudfront.docker.com` in
-  `tunnel`, and whatever a build downloads needs its own hosts listed.
+  [tunnel](network.md#the-tunnel), so both reach what the guest reaches. Under a list of sites,
+  Docker Hub needs `registry-1.docker.io`, `auth.docker.io` and `production.cloudfront.docker.com`,
+  and whatever a build downloads needs its own hosts listed.
 - **The proxy's address is another one.** `127.0.0.1` in a container is the container's own, so with
   this option `HTTPS_PROXY` is `http://192.0.2.1:3129`, in the guest and in every container. It is
   the same tunnel. A container does not reach the broker's own port, `127.0.0.1:3128`, and so no
@@ -258,8 +258,7 @@ directory: a plain attribute set, not a function and not a NixOS module.
 
 ```nix
 {
-  network = "restricted";
-  tunnel = [
+  network = [
     "registry.npmjs.org"
   ];
   ports = [ 5173 ];
@@ -288,21 +287,18 @@ generated file.
 
 ### Policy settings
 
-| Key              | Allowed in       | Default             | What it decides                                          |
-| ---------------- | ---------------- | ------------------- | -------------------------------------------------------- |
-| `mem`            | user and project | `4096`              | Guest memory, in MiB.                                    |
-| `vcpu`           | user and project | `4`                 | Guest CPUs.                                              |
-| `brokerMem`      | user and project | unset: no bound     | The most memory the VM's broker may use, in MiB.         |
-| `disk`           | user and project | unset: no disk      | The size of the VM's own disk, in MiB.                   |
-| `network`        | user and project | `"none"`            | What the VM can reach: `none`, `restricted`, `internet`. |
-| `networkCeiling` | user             | unset: no ceiling   | The most any project may ask for.                        |
-| `tunnel`         | project          | `[ ]`               | Destinations under `restricted`.                         |
-| `tunnelCeiling`  | user             | unset: none allowed | The destinations a project may list in `tunnel`.         |
-| `ports`          | project          | `[ ]`               | Guest ports published on the host's loopback.            |
-| `secrets`        | user and project | none                | Credentials, brokered or delivered.                      |
-| `profiles`       | user and project | igloo's own         | What a brokered credential may do at a service.          |
-| `modelServers`   | user and project | none                | Model servers on this machine the broker may call.       |
-| `upstreamProxy`  | user and project | unset: direct       | The proxy the host side's connections go through.        |
+| Key             | Allowed in       | Default         | What it decides                                                 |
+| --------------- | ---------------- | --------------- | --------------------------------------------------------------- |
+| `mem`           | user and project | `4096`          | Guest memory, in MiB.                                           |
+| `vcpu`          | user and project | `4`             | Guest CPUs.                                                     |
+| `brokerMem`     | user and project | unset: no bound | The most memory the VM's broker may use, in MiB.                |
+| `disk`          | user and project | unset: no disk  | The size of the VM's own disk, in MiB.                          |
+| `network`       | user and project | `"none"`        | What the VM can reach: `"none"`, a list of sites, `"internet"`. |
+| `ports`         | project          | `[ ]`           | Guest ports published on the host's loopback.                   |
+| `secrets`       | user and project | none            | Credentials, brokered or delivered.                             |
+| `profiles`      | user and project | igloo's own     | What a brokered credential may do at a service.                 |
+| `modelServers`  | user and project | none            | Model servers on this machine the broker may call.              |
+| `upstreamProxy` | user and project | unset: direct   | The proxy the host side's connections go through.               |
 
 **`mem`** and **`vcpu`** are positive whole numbers. Set in the user layer, they are the default for
 every project. Set in a project, they replace it for that project alone, larger or smaller, so the
@@ -347,18 +343,13 @@ The guest formats it the first time it boots with it.
   still there after `igloo down`. If you want a VM with nothing left over from the last one, delete
   the file as well.
 
-**`network`** set in the user layer is the default for every project. Set in a project, it is that
-project's request, which may narrow `networkCeiling` and not widen it. The default is `"none"`, so
-that whatever a VM reaches is something you wrote down: an agent needs `"internet"`, or
-`"restricted"` with what it uses, before it can reach its model. **`networkCeiling`** bounds both
-layers: a user-layer `network` above it is an error, as is a project asking for more. It chooses
-nothing itself, so with only a ceiling set a VM still reaches nothing.
-[Network](network.md#network-modes) describes what each mode reaches.
-
-**`tunnel`** lists the hostnames a project reaches under `restricted`, and every one has to be in
-the user layer's **`tunnelCeiling`**. An unset ceiling allows nothing, so a project can list no
-destination until you have allowed it. [Network](network.md#tunnel-destinations) has the rules a
-destination follows.
+**`network`** is `"none"`, `"internet"`, or a list of the sites the VM may reach, as in
+`network = [ "pypi.org" "files.pythonhosted.org" ];`. Set in the user layer, it is the default for
+every project; set in a project, it replaces that default, a list included. The default is `"none"`,
+so that whatever a VM reaches is something you wrote down: an agent needs `"internet"`, or a list,
+before it can reach its model. `[ ]` reaches only what a brokered credential or a model server does.
+[Network](network.md#network-modes) describes what each reaches, and
+[listing sites](network.md#listing-sites) the rules a site follows.
 
 **`ports`** publishes guest ports on the host's loopback, as a number for the same port on both
 sides or as `{ guest = 5173; host = 5174; }`. It is the project's alone.
@@ -376,8 +367,7 @@ sent at each, the variables its clients read a key from, and named sets of rules
 ([Profiles](credentials.md#profiles)). Defining one grants nothing: a credential chooses its sets.
 igloo's own sit beneath both layers. The user layer may define its own, import one, or replace one
 of igloo's by its name; a project may define its own, for itself, and replace neither igloo's nor
-the user layer's. Under a user layer's `networkCeiling = "restricted"`, each host a project's grants
-reach through a profile has to be in `tunnelCeiling`, but for igloo's own, as igloo ships them.
+the user layer's.
 
 **`modelServers`** names model servers listening on this machine's loopback, such as llama-server or
 Ollama, that the VM may call through the broker. Like `secrets`, a project's own go to that project,
@@ -400,9 +390,7 @@ project's value replaces the user layer's, and a project's `null` connects direc
   programs.igloo.policy = {
     mem = 8192;
     vcpu = 6;
-    network = "restricted";
-    networkCeiling = "internet";
-    tunnelCeiling = [
+    network = [
       "registry.npmjs.org"
       "pypi.org"
       "files.pythonhosted.org"

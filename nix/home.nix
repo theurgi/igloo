@@ -189,10 +189,9 @@ in
       default = { };
       example = lib.literalExpression ''
         {
-          network = "internet";
+          network = [ "pypi.org" "files.pythonhosted.org" ];
           mem = 8 * 1024;
           vcpu = 4;
-          tunnelCeiling = [ "pypi.org" ];
         }
       '';
       description = ''

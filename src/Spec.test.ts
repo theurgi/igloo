@@ -64,7 +64,6 @@ const githubDeclaration = (
       ['graphql'],
       Object.fromEntries(repos.map(repo => [repo, ['fetch', 'read']])),
     ),
-    definedBy: 'igloo',
     placeholders: ['GH_TOKEN'],
   },
   layer,
@@ -387,7 +386,7 @@ describe('Spec.fromConfig, for a model server', () => {
   }
 
   it('grants the broker the server, and a broker for it with no credential to hold', () => {
-    const plan = planFor({ modelServers: [keyless], network: 'restricted' })
+    const plan = planFor({ modelServers: [keyless], network: [] })
     assert.deepStrictEqual(plan.grants, [
       { name: 'llama-swap', port: 8080, profile: 'model-server' },
     ])
@@ -484,7 +483,7 @@ describe('a profile, from its definition to the broker', () => {
         igloo: shipped(),
         project: {
           path: `${root}/igloo-policy.nix`,
-          values: { network: 'restricted', ...layers.project },
+          values: { network: [], ...layers.project },
         },
         projectAliases: [],
         projectRoot: root,

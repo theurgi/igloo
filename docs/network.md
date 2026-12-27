@@ -43,15 +43,16 @@ changes, rather than rewriting it, a running broker keeps the nameservers it sta
 
 ## Network modes
 
-`network` is one of three values. They differ only in what the broker allows.
+`network` is `"none"`, `"internet"`, or a list of sites. They differ only in what the broker allows.
 
-| Mode         | The tunnel reaches                             | Brokered credentials and model servers |
-| ------------ | ---------------------------------------------- | -------------------------------------- |
-| `none`       | nothing                                        | refused                                |
-| `restricted` | the hostnames listed in the project's `tunnel` | allowed                                |
-| `internet`   | any public hostname                            | allowed                                |
+| `network`          | The tunnel reaches  | Brokered credentials and model servers |
+| ------------------ | ------------------- | -------------------------------------- |
+| `"none"`           | nothing             | refused                                |
+| `[ "pypi.org" … ]` | the sites listed    | allowed                                |
+| `[ ]`              | nothing             | allowed                                |
+| `"internet"`       | any public hostname | allowed                                |
 
-The default is `none`: a VM reaches nothing until you say otherwise. To let one project's VM reach
+The default is `"none"`: a VM reaches nothing until you say otherwise. To let one project's VM reach
 the internet, write this in its `igloo-policy.nix`:
 
 ```nix
@@ -71,36 +72,37 @@ or, for every project, set it in your home-manager configuration:
 `igloo up` says so when a VM reaches nothing because neither file chose. Writing `network = "none";`
 makes that the choice, and ends the note.
 
-- **`none`** reaches nothing. A project that lists `tunnel` destinations, or has a brokered
-  credential or a model server, under `none` is refused, so that nobody believes a VM can reach
-  something it cannot. A delivered credential is allowed.
-- **`restricted`** reaches the destinations the project lists and whatever its brokered grants
-  allow. A brokered credential's upstream does not need to be listed, because the broker reaches it
-  itself rather than through the tunnel. The hosts a granted profile's chosen sets reach, such as
-  `github.com`, `api.anthropic.com`, `openrouter.ai` or `api.runpod.io`, are reached through the
-  tunnel but answered by the broker, so they need no listing either; each one listed also lets
-  through the reads the grant does not cover there, with no credential. Under a user layer's
-  `restricted` ceiling, the hosts of a profile a layer defined have to be in `tunnelCeiling`;
-  igloo's own are exempt. A model server is reached the same way as an upstream, so `restricted`
-  with no `tunnel` and a model server reaches that server and nothing else. With no destinations, no
-  brokered credential and no model server, `restricted` reaches nothing, and igloo prints a note
-  saying `none` says so more plainly. `restricted` bounds the VM's own connections, not what a
-  provider does for a model: a model call may use the provider's own tools, such as web search, web
-  fetch or an MCP connector, and through them workspace data can reach any address
-  ([what the broker checks](credentials.md#what-the-broker-checks)).
-- **`internet`** reaches any public hostname. `tunnel` has no effect under it, and igloo prints a
-  note if a project lists destinations anyway.
+- **`"none"`** reaches nothing. A project with a brokered credential or a model server under
+  `"none"` is refused, so that nobody believes a VM can reach something it cannot. A delivered
+  credential is allowed.
+- **A list of sites** reaches the sites listed and whatever the VM's brokered grants allow
+  ([listing sites](#listing-sites)). A brokered credential's upstream does not need to be listed,
+  because the broker reaches it itself rather than through the tunnel. The hosts a granted profile's
+  chosen sets reach, such as `github.com`, `api.anthropic.com`, `openrouter.ai` or `api.runpod.io`,
+  are reached through the tunnel but answered by the broker, so they need no listing either; each
+  one listed also lets through the reads the grant does not cover there, with no credential. A model
+  server is reached the same way as an upstream, so `network = [ ];` with a model server reaches
+  that server and nothing else. With no sites, no brokered credential and no model server, `[ ]`
+  reaches nothing, and igloo prints a note saying `"none"` says so more plainly.
+- **`"internet"`** reaches any public hostname.
 
-### How the mode is chosen
+A project's `network` replaces the user layer's, whole: a list in a project is not added to the user
+layer's list, it is used instead of it. With neither set, a VM gets `"none"`.
 
-1. A project's own `network`, if it sets one. It may not exceed the user layer's `networkCeiling`.
-2. Otherwise the user layer's `network`. It may not exceed `networkCeiling` either.
-3. Otherwise `none`.
+### What a list stops, and what it doesn't
 
-A `networkCeiling` is a bound and not a choice: on its own it gives no project any network.
+The danger a list guards against is something the agent read, a web page or a package's README,
+telling it to send your files somewhere. Under `"internet"` one `curl` to any address does it; a
+list stops that `curl`.
 
-The modes rank `none` < `restricted` < `internet`. A request above the ceiling is an error that
-names both files, rather than being lowered quietly.
+It doesn't stop an attacker who plans for the list, because several useful hosts accept uploads from
+anyone with an account, and the instructions can carry the attacker's own key: a push to their
+repository on `github.com`, a package published to `registry.npmjs.org`. And a list bounds the VM's
+own connections, not what a provider does for a model: a model call may use the provider's own
+tools, such as web search, web fetch or an MCP connector, and through them workspace data can reach
+any address ([what the broker checks](credentials.md#what-the-broker-checks)). A list makes taking
+data harder and visible in [the broker's log](#seeing-what-was-refused); it doesn't make it
+impossible.
 
 ## The tunnel
 
@@ -117,23 +119,22 @@ and those of a profile you define. A host no chosen set reaches is not answered.
 its name alone; there is no path of the broker's port that reaches one. A `CONNECT` to one reaches
 the broker rather than the host, under every mode, and the broker is the other end of the TLS, with
 a certificate from an authority the guest trusts. A read the grant does not cover is sent on to the
-host with no credential where the tunnel would have reached that name: under `internet`, or listed
-under `restricted`.
+host with no credential where the tunnel would have reached that name: under `"internet"`, or
+listed.
 
 - **Port 443 only.** No other port, no plain HTTP, no SSH, no UDP, no DNS and no ICMP, so `ping`,
   `dig` and `git` over SSH do not work. A [`github` grant](credentials.md#github) choosing `fetch`
   or `push` rewrites GitHub's SSH remotes to HTTPS, which the broker answers.
 - **Hostnames only.** A `CONNECT` to an IP address is refused.
-- **Under `restricted`, the TLS session is for the name listed.** A CDN serves many sites from the
-  same addresses and picks one by the server name in the TLS handshake, so a listed name on a CDN
-  could otherwise carry a site that is not listed. The tunnel reads that name before anything is
-  sent on, and closes a session whose name is another host, or that names none. Two things it does
-  not stop: a site named only in the HTTP `Host` header inside the encryption, which many CDNs
-  refuse anyway, and a connection that is not TLS at all, such as `ssh` to `ssh.github.com:443`,
-  which is let through to the listed name. A connection using Encrypted Client Hello is held to its
-  visible name, so listing a CDN's ECH front, such as `cloudflare-ech.com`, reaches every site
-  behind it. Under `internet`, which reaches any public name anyway, the tunnel reads no server
-  name.
+- **Under a list, the TLS session is for the name listed.** A CDN serves many sites from the same
+  addresses and picks one by the server name in the TLS handshake, so a listed name on a CDN could
+  otherwise carry a site that is not listed. The tunnel reads that name before anything is sent on,
+  and closes a session whose name is another host, or that names none. Two things it does not stop:
+  a site named only in the HTTP `Host` header inside the encryption, which many CDNs refuse anyway,
+  and a connection that is not TLS at all, such as `ssh` to `ssh.github.com:443`, which is let
+  through to the listed name. A connection using Encrypted Client Hello is held to its visible name,
+  so listing a CDN's ECH front, such as `cloudflare-ech.com`, reaches every site behind it. Under
+  `"internet"`, which reaches any public name anyway, the tunnel reads no server name.
 - **Public addresses only, under every mode.** The tunnel resolves the name on the host and checks
   every address it gets back. It refuses loopback, the private ranges, link-local addresses —
   including the cloud metadata address — carrier-grade NAT, the benchmarking range, multicast and
@@ -150,38 +151,30 @@ What the address check cannot cover: a listed name that resolves to a publicly r
 is private to a VPN the host is connected to. By every test available on the host it is a public
 address, so it is reachable.
 
-## Tunnel destinations
+## Listing sites
 
-Under `restricted`, a project lists its destinations in `tunnel`, and the user layer allows them in
-`tunnelCeiling`. A project reaches exactly what it lists. An absent ceiling allows nothing, so the
-first destination any project uses has to be allowed in the user layer first:
+A list in `network` names each site the VM may reach, in either layer. In your home-manager
+configuration it is the list for every project that sets no `network` of its own:
 
 ```nix
 {
-  programs.igloo.policy = {
-    network = "restricted";
-    tunnelCeiling = [
-      "registry.npmjs.org"
-      "pypi.org"
-      "files.pythonhosted.org"
-    ];
-  };
+  programs.igloo.policy.network = [ "registry.npmjs.org" ];
 }
 ```
 
-and then listed in the project's `igloo-policy.nix`:
+and a project lists what it uses in its `igloo-policy.nix`, in place of that one:
 
 ```nix
 {
-  tunnel = [
+  network = [
     "pypi.org"
     "files.pythonhosted.org"
   ];
 }
 ```
 
-A destination is a hostname alone: no scheme, no port and no wildcard. It matches exactly, ignoring
-case. There is no suffix matching, so `pypi.org` allows neither `www.pypi.org` nor
+A site is a hostname alone: no scheme, no port and no wildcard. It matches exactly, ignoring case.
+There is no suffix matching, so `pypi.org` allows neither `www.pypi.org` nor
 `files.pythonhosted.org`. A registry's downloads often come from a different host than its index,
 and both have to be listed.
 
@@ -268,8 +261,8 @@ with no proxy, and sends the proxy an address that passed. Under `http://`, `htt
 `socks5h://`, the proxy looks up the name on its own network, and the tunnel never sees an address,
 so the [check that only public addresses are reached](#the-tunnel) is not made:
 
-- **Under `restricted`**, the guest still reaches only the names listed, but a listed name reaches
-  whatever address it has at the proxy.
+- **Under a list of sites**, the guest still reaches only the names listed, but a listed name
+  reaches whatever address it has at the proxy.
 - **Under `internet`**, the guest reaches any name the proxy can. Behind a company's proxy, that
   includes the company's internal sites.
 - **`localhost`**, and every name ending in `.localhost`, is refused, since it names the proxy's own
@@ -320,15 +313,15 @@ refusal as it happens. See [`igloo log`](getting-started.md#igloo-log).
   auto-configuration (PAC), no proxy per destination, and no proxy that decrypts what it carries.
 - `upstreamProxy` does not reach the Nix daemon, whose proxy is the host's to set, and Nix's
   evaluation cannot download through a proxy that insists on a password.
-- Destinations match exactly, with no wildcards.
+- Sites match exactly, with no wildcards.
 - `internet` reaches the whole public internet. Anything the guest can read, it can send there.
-- `restricted` stops at the provider. A brokered model call can ask the provider to fetch a URL,
-  search the web or connect to an MCP server, and the provider reaches any address it likes, so
-  workspace data can leave that way. Turn those tools off in the provider's settings or the agent's
-  own if that matters.
-- `restricted` stops at a model server too. What the server does for a request is its own, which
-  model it loads among it unless the server's `models` are listed, and some servers fetch for one,
-  from this machine's network: see
+- A list stops at the provider. A brokered model call can ask the provider to fetch a URL, search
+  the web or connect to an MCP server, and the provider reaches any address it likes, so workspace
+  data can leave that way. Turn those tools off in the provider's settings or the agent's own if
+  that matters.
+- A list stops at a model server too. What the server does for a request is its own, which model it
+  loads among it unless the server's `models` are listed, and some servers fetch for one, from this
+  machine's network: see
   [what a model server can still reach](credentials.md#what-a-model-server-can-still-reach).
 - [`igloo fallback`](troubleshooting.md#igloo-fallback) runs on the host's own network, with none of
   this applied.
