@@ -3704,10 +3704,10 @@ EOF
 					echo "=== what the tunnel answered for it, in its own words"
 					guest "$(connect_via_tunnel pypi.org:443)" 2>&1 | head -5
 					echo
-					echo "=== a destination the ceiling allows but this project did not list"
+					echo "=== the listed registry's download host, which this project did not list"
 					guest "$(connect_via_tunnel files.pythonhosted.org:443)" 2>&1 | head -5
 					echo
-					echo "=== and one the ceiling never had"
+					echo "=== and a public name nothing lists"
 					guest "$(connect_via_tunnel example.com:443)" 2>&1 | head -5
 					echo
 					echo "=== a listed name carrying a TLS session for one this project did not list"
@@ -3769,11 +3769,11 @@ EOF
 				# fetch is the one that should be quick.
 				verdict NOTE tunnel-latency "$(grep -h '^pypi' "$out/artifacts/restricted.txt" | tr '\n' ' ')"
 
-				# The ceiling is what may be asked for; the project's list is what
-				# was granted. A host in the first and not the second must fail,
-				# and must be named in the refusal rather than merely rejected.
+				# A name matches exactly: the listed registry's own download host,
+				# which a real project would list beside it, must fail, and be
+				# named in the refusal rather than merely rejected.
 				if grep -q 'files.pythonhosted.org is not a destination this VM may reach' "$out/artifacts/restricted.txt"; then
-					verdict PASS tunnel-scopes-destinations "a host the project did not list is refused, even though the ceiling allows it"
+					verdict PASS tunnel-scopes-destinations "a host the project did not list is refused, though it is the listed registry's own download host"
 				else
 					verdict FAIL tunnel-scopes-destinations "an unlisted destination was not refused — read artifacts/restricted.txt"
 				fi
@@ -3896,7 +3896,7 @@ EOF
 					echo "=== a direct connection, which must not work without a NIC"
 					guest 'timeout 8 bash -c "exec 3<>/dev/tcp/151.101.64.223/443" 2>&1 || echo "direct connection failed, as it must"'
 					echo
-					echo "=== a public name no ceiling lists, through the tunnel"
+					echo "=== a public name nothing lists, through the tunnel"
 					guest 'timeout 30 curl -sS -o /dev/null -w "example %{http_code}\n" https://example.com/ 2>&1'
 					echo
 					echo "=== a name that resolves to loopback, under each service until one resolves"
@@ -3960,7 +3960,7 @@ EOF
 				if grep -qE '^[0-9]+: (eth0|ens|enp)' "$out/artifacts/internet.txt"; then
 					verdict FAIL internet-no-nic "the guest has a network interface, so traffic can leave without the broker"
 				else
-					verdict PASS internet-no-nic "the guest has no interface but loopback, under the default mode too"
+					verdict PASS internet-no-nic "the guest has no interface but loopback, under internet too"
 				fi
 
 				if grep -q 'direct connection failed' "$out/artifacts/internet.txt"; then
