@@ -66,6 +66,16 @@
         "effecttsgo/new-promise": "off",
         "effecttsgo/process-env": "off"
       }
+    },
+    {
+      // A script CI runs, standalone as the broker is, which reads the
+      // environment it is given as a shell script would and passes it on to
+      // the tools it runs.
+      "files": ["scripts/site-lists.ts"],
+      "rules": {
+        "effecttsgo/new-promise": "off",
+        "effecttsgo/process-env": "off"
+      }
     }
   ],
   "ignorePatterns": ["dist", "node_modules"]

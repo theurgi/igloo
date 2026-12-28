@@ -200,12 +200,14 @@ A named list is a shorthand: `network = [ "@pypi" "docs.example.com" ];` means
 | `@pypi`       | `pypi.org`, `files.pythonhosted.org`                                                          | uv and pip                                                                          |
 | `@uv-python`  | `releases.astral.sh`                                                                          | the Pythons uv downloads                                                            |
 
-One host is left out on purpose: `storage.googleapis.com`, where anyone with a Google account can
-put a file, with a key the instructions an agent read can carry. A large Go module comes from there,
-and so does a toolchain that `GOTOOLCHAIN` downloads, and Playwright's Chromium. A project that
-needs one lists `storage.googleapis.com` itself, knowing what it allows; Go from the guest's own
-packages, with `GOTOOLCHAIN=local`, downloads no toolchain. A flake whose inputs are on GitHub needs
-`@github` beside `@nix`.
+Each list is checked by running its tools through a proxy that records every host they reach
+(`scripts/site-lists.ts`, run on a schedule in igloo's CI), and a host outside the list fails the
+check. One host is left out on purpose: `storage.googleapis.com`, where anyone with a Google account
+can put a file, with a key the instructions an agent read can carry. A large Go module comes from
+there, and so does a toolchain that `GOTOOLCHAIN` downloads, and Playwright's Chromium. A project
+that needs one lists `storage.googleapis.com` itself, knowing what it allows; Go from the guest's
+own packages, with `GOTOOLCHAIN=local`, downloads no toolchain. A flake whose inputs are on GitHub
+needs `@github` beside `@nix`.
 
 The lists are in igloo's `nix/sites/`, and the flake exports them as `siteLists`. When an igloo
 release adds a host to one, every project naming it reaches that host after the upgrade, so the
