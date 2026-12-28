@@ -13,11 +13,11 @@ checked there, and a claim here that the code does not bear out is a bug in one 
 - **The CLI**, `igloo` (`src/index.ts`). TypeScript on Bun, written with Effect. The flake compiles
   it with `bun build --compile` and wraps it (`cli` in `nix/packages.nix`) with `IGLOO_FLAKE` set to
   the flake's own store path, `IGLOO_REVISION` to its commit when it has one, and an `IGLOO_*`
-  variable naming each helper below, and `IGLOO_PROFILES` the broker profiles it ships, so an
-  installed igloo builds VMs from the store and runs the helpers and reads the profiles it was built
-  with. The home-manager module wraps it once more with `IGLOO_USER_LAYER`, the user layer it builds
-  into the store. The CLI runs on the host as the user, starts a VM's units, and exits; the VM does
-  not depend on it afterwards.
+  variable naming each helper below, `IGLOO_PROFILES` the broker profiles it ships and `IGLOO_SITES`
+  its lists of sites, so an installed igloo builds VMs from the store and runs the helpers and reads
+  the profiles and lists it was built with. The home-manager module wraps it once more with
+  `IGLOO_USER_LAYER`, the user layer it builds into the store. The CLI runs on the host as the user,
+  starts a VM's units, and exits; the VM does not depend on it afterwards.
 - **The runner flake**, one per project (`.igloo/runner/flake.nix`, written by `Flake.render`). It
   takes igloo's flake as a `path:` input and calls `lib.mkRunner`, with the composed policy as
   arguments and the content layers as `contentModules`. `mkRunner` (`nix/runner.nix`) evaluates the
@@ -146,6 +146,7 @@ tests run, in `src/broker.proxy.test.ts`.
 | `Cid.ts`                       | The vsock CID, a hash of the project's canonical root.                                           |
 | `Config.ts`                    | Finding, evaluating and composing the layers: the policy, and the content modules.               |
 | `Profiles.ts`                  | Broker profiles as the CLI reads them: a layer's `profiles`, igloo's own, and a grant's sets.    |
+| `Sites.ts`                     | Named lists of sites: a layer's `sites`, igloo's own, and expanding their `@name`s.              |
 | `ProfileCheck.ts`              | `igloo profile check`: a profile against a spec's operations, each decided by `decideAddressed`. |
 | `SpecIndex.ts`                 | An OpenAPI spec as an index of its operations; imports nothing, for `scripts/spec-index.ts`.     |
 | `Evaluation.ts`                | The confinement for every nix evaluation of a layer or policy file, and locked inputs' paths.    |
@@ -185,6 +186,7 @@ defines it; `flake.nix` wires them together:
 | `lib.mkRunner`              | `nix/runner.nix`         | One VM's runner, from policy arguments and content modules, with `igloo.userPackages` (`nix/user-packages.nix`) beside the core.                    |
 | `lib.profileCheck`          | `nix/profile-check.nix`  | `igloo profile check` as a derivation, from a profile, specs fetched by hash and the groups, for a collection's CI. Never part of a launch.         |
 | `brokerProfiles`            | `nix/profiles/`          | The broker profiles igloo ships, as data, one file each; the package carries them as JSON, `IGLOO_PROFILES`.                                        |
+| `siteLists`                 | `nix/sites/`             | The lists of sites igloo ships, as data, one file each; the package carries them as JSON, `IGLOO_SITES`.                                            |
 | `nixosModules.default`      | `nix/host.nix`           | The host side: lingering for the users who run igloo.                                                                                               |
 | `nixosModules.guest`        | `nix/guest.nix`          | The guest core every VM starts from, with the packages in `nix/core-packages.nix` and options in `nix/writable-store.nix` and `nix/containers.nix`. |
 | `homeModules.default`       | `nix/home.nix`           | The user layer, templates (`nix/template-set.nix`) and project roots, in the store, and the CLI wrapped with `IGLOO_USER_LAYER` naming it.          |
@@ -244,11 +246,12 @@ Under every network mode. `microvm.interfaces` and `microvm.forwardPorts` are pi
 runs in a network namespace of its own, with no interface but loopback, able to open Unix sockets
 and nothing else (`Systemd.Hypervisor`). Everything that leaves the guest goes through the broker,
 over the tether. `"none"`, a list of sites and `"internet"` differ only in what the broker allows:
-`Config.compose` turns `network` into the tunnel's scope and refuses a brokered credential or a
-model server under `"none"`, and `Spec.fromConfig` starts a broker only for a VM with a grant or
-somewhere to tunnel to. The broker is given the scope, not how it was written. A container in a
-guest with `igloo.containers` reaches the same tunnel, at a second address on the guest's loopback
-(`nix/containers.nix`), and so nothing the guest's root does not.
+`Config.compose` expands each named list in `network` (`Sites.expand`), turns it into the tunnel's
+scope and refuses a brokered credential or a model server under `"none"`, and `Spec.fromConfig`
+starts a broker only for a VM with a grant or somewhere to tunnel to. The broker is given the scope,
+hostnames alone, not how it was written. A container in a guest with `igloo.containers` reaches the
+same tunnel, at a second address on the guest's loopback (`nix/containers.nix`), and so nothing the
+guest's root does not.
 
 **Held by:** `mkRunner`'s `pins`, `Systemd.Hypervisor`, `Config.compose`, `Spec.fromConfig`.
 

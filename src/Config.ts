@@ -7,7 +7,6 @@ import { ChildProcessSpawner } from 'effect/unstable/process'
 import * as path from 'node:path'
 
 import {
-  isHostname,
   isModelServerName,
   isRepo,
   isTcpPort,
@@ -22,6 +21,7 @@ import * as Evaluation from './Evaluation.ts'
 import { nixString } from './Flake.ts'
 import * as Profiles from './Profiles.ts'
 import * as Secrets from './Secrets.ts'
+import * as Sites from './Sites.ts'
 
 export class ConfigError extends Schema.TaggedError<ConfigError>()('ConfigError', {
   message: Schema.String,
@@ -271,6 +271,7 @@ const settings = new Map<string, 'both' | 'project'>([
   ['ports', 'project'],
   ['profiles', 'both'],
   ['secrets', 'both'],
+  ['sites', 'both'],
   ['upstreamProxy', 'both'],
   ['vcpu', 'both'],
 ])
@@ -320,6 +321,8 @@ export interface PolicyLayer {
 export interface Layers {
   /** The profiles igloo ships, beneath the user layer's (`Profiles.shipped`). */
   readonly igloo: ReadonlyMap<string, Profiles.Profile>
+  /** The lists of sites igloo ships, beneath the user layer's (`Sites.shipped`). */
+  readonly iglooSites: Sites.Lists
   readonly project: PolicyLayer | undefined
   /**
    * Other spellings of `projectRoot` that the user layer's `projects` lists
@@ -395,8 +398,9 @@ const readString = (
 
 /**
  * `network`: a word for nothing or for everything, or the list of sites in
- * between. `"restricted"` is refused with the form that replaces it; a file
- * that also sets `tunnel` is told the whole replacement by `removed` first.
+ * between, each a hostname or a list's `@name`, which `compose` expands.
+ * `"restricted"` is refused with the form that replaces it; a file that also
+ * sets `tunnel` is told the whole replacement by `removed` first.
  */
 const readNetwork = (where: string, raw: unknown): Result.Result<Network, ConfigError> =>
   raw === 'none' || raw === 'internet'
@@ -406,7 +410,10 @@ const readNetwork = (where: string, raw: unknown): Result.Result<Network, Config
           `${where}: \`network = "restricted"\` is now the list of sites itself, as in \`network = [ "pypi.org" "files.pythonhosted.org" ];\`. With no sites, \`network = [ ];\` reaches only what a brokered credential or a model server does.`,
         )
       : Array.isArray(raw)
-        ? readHosts(where, 'network', raw)
+        ? Result.mapError(
+            Sites.readEntries(where, 'network', raw),
+            message => new ConfigError({ message }),
+          )
         : bad(
             `${where}: \`network\` must be "none", "internet" or a list of sites, as in [ "pypi.org" ], not ${JSON.stringify(raw)}.`,
           )
@@ -429,32 +436,6 @@ const readStringList = (
   Array.isArray(raw) && raw.every(item => typeof item === 'string' && item !== '')
     ? Result.succeed(raw as readonly string[])
     : bad(`${where}: \`${key}\` must be a list of non-empty strings, not ${JSON.stringify(raw)}.`)
-
-/**
- * A list of tunnel destinations.
- *
- * Names only, and exactly the rule the broker applies, imported rather than
- * restated: the two are in different files and a drift between them would
- * present as a destination accepted here and refused at the moment it is used.
- *
- * No scheme, no port and no wildcard — a destination is a host. A registry's
- * downloads usually come from a different name than its index, and both have to
- * be listed, which is the honest form of the question rather than an omission.
- */
-const readHosts = (
-  where: string,
-  key: string,
-  raw: unknown,
-): Result.Result<readonly string[], ConfigError> =>
-  Result.flatMap(readStringList(where, key, raw), hosts => {
-    for (const host of hosts) {
-      if (isHostname(host.toLowerCase())) continue
-      return bad(
-        `${where}: \`${host}\` in \`${key}\` is not a hostname. Write the host alone — no scheme, no port, no wildcard — as in "files.pythonhosted.org". Only port 443 is tunnelled, and a name matches exactly, so a registry's download host has to be listed beside its index.`,
-      )
-    }
-    return Result.succeed(hosts)
-  })
 
 /**
  * A published port, in either of the two forms a project may write.
@@ -1364,15 +1345,64 @@ export const compose = (layers: Layers): Result.Result<Composed, ConfigError> =>
     const upstreamProxy =
       (projectProxy === undefined ? userProxy : projectProxy) ?? coreDefaults.upstreamProxy
 
+    // igloo's lists of sites, beneath the user layer's, which replace one of
+    // the same name, as a profile is replaced: a mirror in place of a
+    // registry. Then a project's, which replace nothing, so that a list the
+    // user layer names for every project means the same in each. Every list a
+    // layer defines is expanded, used or not, so a bad one is reported in
+    // every project rather than only in those that name it.
+    const sitesIn = (where: string, values: Record<string, unknown>) =>
+      'sites' in values
+        ? Result.mapError(
+            Sites.read(where, values['sites']),
+            message => new ConfigError({ message }),
+          )
+        : Result.succeed<Sites.Lists>(new Map())
+    const expanded = (where: string, entries: readonly string[], key: string, lists: Sites.Lists) =>
+      Result.mapError(
+        Sites.expand(where, key, entries, lists),
+        message => new ConfigError({ message }),
+      )
+    const userSites = yield* sitesIn(userPath, userValues)
+    const sitesForUser = new Map([...layers.iglooSites, ...userSites])
+    for (const name of userSites.keys()) {
+      yield* expanded(userPath, [`@${name}`], `sites.${name}`, sitesForUser)
+    }
+    const projectSites =
+      project === undefined
+        ? new Map<string, readonly string[]>()
+        : yield* sitesIn(project.path, project.values)
+    for (const name of projectSites.keys()) {
+      if (project === undefined || !sitesForUser.has(name)) continue
+      return yield* bad(
+        `${project.path}: \`sites.${name}\` is ${userSites.has(name) ? `defined in ${userPath}` : "one of igloo's"} already. A project may define lists of its own and replace none, so that \`@${name}\` means the same in every project. Give this one another name.`,
+      )
+    }
+    const sitesForProject = new Map([...sitesForUser, ...projectSites])
+    if (project !== undefined) {
+      for (const name of projectSites.keys()) {
+        yield* expanded(project.path, [`@${name}`], `sites.${name}`, sitesForProject)
+      }
+    }
+
     // A project's `network` replaces the user layer's, as a size does, and a
     // list is replaced whole rather than merged: what a project reaches is read
-    // in one file. Both are read whichever decides, as a size is.
+    // in one file. Both are read whichever decides, as a size is, and each
+    // names the lists its own layer may: the user layer's network cannot name
+    // a project's list.
+    const networkIn = (where: string, raw: unknown, lists: Sites.Lists) =>
+      Result.gen(function* () {
+        const read = yield* readNetwork(where, raw)
+        return typeof read === 'string' ? read : yield* expanded(where, read, 'network', lists)
+      })
     const preferred =
-      'network' in userValues ? yield* readNetwork(userPath, userValues['network']) : undefined
+      'network' in userValues
+        ? yield* networkIn(userPath, userValues['network'], sitesForUser)
+        : undefined
     const requested =
       project === undefined || !('network' in project.values)
         ? undefined
-        : yield* readNetwork(project.path, project.values['network'])
+        : yield* networkIn(project.path, project.values['network'], sitesForProject)
     const chosen = requested ?? preferred
     const network = chosen ?? coreDefaults.network
     const decidedIn =
@@ -1669,6 +1699,8 @@ export const resolve = Effect.fn('Config.resolve')(function* (
   input: {
     /** The profiles igloo ships (`Profiles.shipped`). */
     readonly igloo: ReadonlyMap<string, Profiles.Profile>
+    /** The lists of sites igloo ships (`Sites.shipped`). */
+    readonly iglooSites: Sites.Lists
     readonly project: { readonly root: string; readonly workspaceDir: string } | undefined
     readonly userLayerDir: string | undefined
   },
@@ -1702,6 +1734,7 @@ export const resolve = Effect.fn('Config.resolve')(function* (
   const { notes, policy, profiles } = yield* Effect.fromResult(
     compose({
       igloo: input.igloo,
+      iglooSites: input.iglooSites,
       project: layers.project,
       projectAliases: yield* aliasesOf(layers.user?.values, input.project?.root),
       projectRoot: input.project?.root,

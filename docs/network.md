@@ -45,12 +45,12 @@ changes, rather than rewriting it, a running broker keeps the nameservers it sta
 
 `network` is `"none"`, `"internet"`, or a list of sites. They differ only in what the broker allows.
 
-| `network`          | The tunnel reaches  | Brokered credentials and model servers |
-| ------------------ | ------------------- | -------------------------------------- |
-| `"none"`           | nothing             | refused                                |
-| `[ "pypi.org" … ]` | the sites listed    | allowed                                |
-| `[ ]`              | nothing             | allowed                                |
-| `"internet"`       | any public hostname | allowed                                |
+| `network`       | The tunnel reaches  | Brokered credentials and model servers |
+| --------------- | ------------------- | -------------------------------------- |
+| `"none"`        | nothing             | refused                                |
+| `[ "@pypi" … ]` | the sites listed    | allowed                                |
+| `[ ]`           | nothing             | allowed                                |
+| `"internet"`    | any public hostname | allowed                                |
 
 The default is `"none"`: a VM reaches nothing until you say otherwise. To let one project's VM reach
 the internet, write this in its `igloo-policy.nix`:
@@ -153,12 +153,13 @@ address, so it is reachable.
 
 ## Listing sites
 
-A list in `network` names each site the VM may reach, in either layer. In your home-manager
-configuration it is the list for every project that sets no `network` of its own:
+A list in `network` names each site the VM may reach, in either layer, as a hostname or as a
+[named list](#named-lists) of them, `"@name"`. In your home-manager configuration it is the list for
+every project that sets no `network` of its own:
 
 ```nix
 {
-  programs.igloo.policy.network = [ "registry.npmjs.org" ];
+  programs.igloo.policy.network = [ "@github" "@npm" ];
 }
 ```
 
@@ -167,8 +168,9 @@ and a project lists what it uses in its `igloo-policy.nix`, in place of that one
 ```nix
 {
   network = [
-    "pypi.org"
-    "files.pythonhosted.org"
+    "@github"
+    "@pypi"
+    "docs.example.com"
   ];
 }
 ```
@@ -176,7 +178,88 @@ and a project lists what it uses in its `igloo-policy.nix`, in place of that one
 A site is a hostname alone: no scheme, no port and no wildcard. It matches exactly, ignoring case.
 There is no suffix matching, so `pypi.org` allows neither `www.pypi.org` nor
 `files.pythonhosted.org`. A registry's downloads often come from a different host than its index,
-and both have to be listed.
+and both have to be listed, which is what igloo's named lists do for you.
+
+[`@github`](#github) lets data out unless a GitHub grant answers GitHub's names: read its entry
+before you list it.
+
+### Named lists
+
+A named list is a shorthand: `network = [ "@pypi" "docs.example.com" ];` means
+`[ "pypi.org" "files.pythonhosted.org" "docs.example.com" ]`. igloo ships these:
+
+| List          | Hosts                                                                                         | For                                                                                 |
+| ------------- | --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `@cargo`      | `index.crates.io`, `static.crates.io`, `static.rust-lang.org`                                 | cargo's crates, and the toolchains rustup installs                                  |
+| `@docker-hub` | `registry-1.docker.io`, `auth.docker.io`, `production.cloudfront.docker.com`                  | pulling an image from Docker Hub, as podman or docker does                          |
+| `@github`     | `github.com`, `api.github.com`, `codeload.github.com`, `release-assets.githubusercontent.com` | cloning, archives, releases' files, and the API nix's `github:` inputs and `gh` use |
+| `@go`         | `proxy.golang.org`, `sum.golang.org`                                                          | Go modules, and the checksum database                                               |
+| `@nix`        | `cache.nixos.org`, `channels.nixos.org`, `releases.nixos.org`                                 | the binary cache, and nixpkgs as the flake registry names it                        |
+| `@npm`        | `registry.npmjs.org`                                                                          | npm, bun, pnpm and yarn, and packages that install a binary as another package      |
+| `@playwright` | `cdn.playwright.dev`, `playwright.download.prss.microsoft.com`                                | Playwright's Firefox and WebKit, not Chromium                                       |
+| `@pypi`       | `pypi.org`, `files.pythonhosted.org`                                                          | uv and pip                                                                          |
+| `@uv-python`  | `releases.astral.sh`                                                                          | the Pythons uv downloads                                                            |
+
+One host is left out on purpose: `storage.googleapis.com`, where anyone with a Google account can
+put a file, with a key the instructions an agent read can carry. A large Go module comes from there,
+and so does a toolchain that `GOTOOLCHAIN` downloads, and Playwright's Chromium. A project that
+needs one lists `storage.googleapis.com` itself, knowing what it allows; Go from the guest's own
+packages, with `GOTOOLCHAIN=local`, downloads no toolchain. A flake whose inputs are on GitHub needs
+`@github` beside `@nix`.
+
+The lists are in igloo's `nix/sites/`, and the flake exports them as `siteLists`. When an igloo
+release adds a host to one, every project naming it reaches that host after the upgrade, so the
+release notes say so.
+
+#### Your own lists
+
+`sites` defines lists by name, in either layer. An entry is a hostname, or another list's `"@name"`:
+
+```nix
+{
+  programs.igloo.policy = {
+    sites.base = [ "@github" "@nix" ];
+    network = [ "@base" ];
+  };
+}
+```
+
+A project's `network` replaces the user layer's whole, so to start from a list you share, name it:
+
+```nix
+# a Rust project's igloo-policy.nix
+{
+  network = [ "@base" "@cargo" ];
+}
+```
+
+- **The user layer may replace one of igloo's** by defining a list of its name, as
+  `sites.pypi = [ "pypi.example.com" ];` does for a mirror. Every project naming `@pypi` then gets
+  the mirror, and so does a list naming it.
+- **A project may define its own and replace neither igloo's nor the user layer's**, so that a name
+  means the same in every project. The user layer's `network` cannot name a project's list.
+- **The `@` is required.** A bare word, such as `wiki`, is a hostname.
+- **A list may name other lists.** A name no list has is refused, saying which lists there are, and
+  so is a list that contains itself, through any number of others.
+- **Defining a list lets nothing through.** A VM reaches a list's hosts only where a `network` names
+  it.
+
+The broker never sees a name: igloo expands every list before it starts the VM, so the broker is
+given hostnames, as if you had written them out.
+
+#### `@github`
+
+Almost no project works without GitHub, but listing it has a cost. **Without a GitHub grant,
+`@github` lets data out**: a listed `github.com` is a tunnel igloo cannot see into, so a push to
+anyone's repository with that person's token, which instructions the agent read can carry, looks
+like a clone. The same goes for `api.github.com`.
+
+A [`github` grant](credentials.md#github) is the safer way to use GitHub. With one, the broker
+answers `github.com` and `api.github.com` itself wherever the grant's chosen sets reach them: a read
+the grant does not cover is sent with no credential, and a write the grant does not cover is refused
+([what the broker checks](credentials.md#what-the-broker-checks)), so listing `@github` adds only
+the reads and downloads the grant does not. A grant choosing only `fetch` reaches `github.com`, so
+`api.github.com` stays a plain tunnel; one that also chooses `read` reaches both.
 
 ## An upstream proxy
 

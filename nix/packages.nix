@@ -44,6 +44,9 @@ let
   # same data.
   profiles = pkgs.writeText "igloo-profiles.json" (builtins.toJSON (import ./profiles));
 
+  # The lists of sites igloo ships, the same way.
+  sites = pkgs.writeText "igloo-sites.json" (builtins.toJSON (import ./sites));
+
   # One source for the release, which `src/index.ts` imports for
   # `--version`. The root package's own version is not part of the tree
   # `bun install` produces, so a bump leaves `cliDeps`' hash as it is.
@@ -167,6 +170,7 @@ let
         --set IGLOO_BWRAP ${pkgs.bubblewrap}/bin/bwrap \
         --set IGLOO_LANDLOCK ${landlock}/bin/igloo-landlock \
         --set IGLOO_PROFILES ${profiles} \
+        --set IGLOO_SITES ${sites} \
         --set IGLOO_SSH_PROXY ${pkgs.systemd}/lib/systemd/systemd-ssh-proxy \
         --set IGLOO_STORE_VIEW ${storeView}/bin/igloo-store-view \
         --set IGLOO_VIRTIOFSD ${pkgs.virtiofsd}/bin/virtiofsd \
@@ -195,6 +199,7 @@ in
     cli
     landlock
     profiles
+    sites
     storeView
     ;
 }

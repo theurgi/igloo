@@ -53,6 +53,7 @@
         cli
         landlock
         profiles
+        sites
         storeView
         ;
     in
@@ -60,6 +61,10 @@
       # The broker profiles igloo ships, as the data they are: for anyone to
       # read, copy, or import into their own user layer under another name.
       brokerProfiles = import ./nix/profiles;
+
+      # The lists of sites igloo ships, as the data they are: for anyone to
+      # read, or copy into their own user layer's `sites`.
+      siteLists = import ./nix/sites;
 
       # `nix flake check` builds the packages, checks that a content module
       # cannot reach host execution and can disable the guest core, and
@@ -86,6 +91,7 @@
           landlock
           pkgs
           profiles
+          sites
           storeView
           ;
       };
