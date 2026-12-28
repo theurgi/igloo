@@ -103,6 +103,32 @@ half goes in the home configuration:
 
 Rebuild, then run `igloo doctor`.
 
+## The binary cache
+
+igloo's CI uploads what igloo builds and cache.nixos.org does not hold to a binary cache,
+`igloo-vm.cachix.org`: the VM's QEMU, which igloo builds without the parts a headless VM never uses,
+and the `igloo` package with its helpers. Without the cache, the first `igloo up` compiles QEMU from
+source, and so does the first after an igloo release that moves nixpkgs. To fetch them instead, add
+the cache in the NixOS configuration:
+
+```nix
+nix.settings = {
+  extra-substituters = [ "https://igloo-vm.cachix.org" ];
+  extra-trusted-public-keys = [
+    "igloo-vm.cachix.org-1:BYk0eMCwldoHZm3HR3bIs44TZLYcFU6ui/jOG6boFtA="
+  ];
+};
+```
+
+Trusting the key trusts whoever can sign for the cache, which is igloo's CI through Cachix, with
+what your machine runs: Nix installs a path the cache serves as if you had built it, and the cache
+could serve any binary for a path your machine asks it for. It holds only what CI built from `main`
+and release tags. Without it, everything builds from source, as before.
+
+The cache holds builds against the nixpkgs igloo's flake locks. A system flake that sets
+`igloo.inputs.nixpkgs.follows` builds igloo against its own nixpkgs instead, and finds nothing in
+it.
+
 ## The NixOS module
 
 `nixosModules.default` is the host side of an install.

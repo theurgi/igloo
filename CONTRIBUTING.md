@@ -86,6 +86,11 @@ CI runs more than the gate, and so should you when a change touches what it cove
   checks each profile igloo ships against its service's spec, as
   [the next section](#the-profiles-against-their-specs) says.
 
+After a run on `main` or a release tag, CI pushes the runner's QEMU and `packages.default`, each
+with its closure less what cache.nixos.org has, to igloo's
+[binary cache](docs/install.md#the-binary-cache), and every run fetches from it. A run on another
+branch or a pull request pushes nothing.
+
 ## The profiles against their specs
 
 `nix flake check` runs `igloo profile check` on every profile in `nix/profiles/`, against the index

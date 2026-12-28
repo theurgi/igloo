@@ -52,16 +52,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # igloo's binary cache, which this job fills: what it builds that no
+      # cache.nixos.org path covers, QEMU most of all, is fetched rather than
+      # built once a run on main has pushed it.
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
         with:
           github_access_token: ${{ secrets.GITHUB_TOKEN }}
+          extra_nix_config: |
+            extra-substituters = https://igloo-vm.cachix.org
+            extra-trusted-public-keys = igloo-vm.cachix.org-1:BYk0eMCwldoHZm3HR3bIs44TZLYcFU6ui/jOG6boFtA=
 
-      # The runner's QEMU is nixpkgs' qemu_kvm with microvm.nix's overrides
-      # for a smaller closure, which no binary cache holds, and compiling it
-      # is most of this job. GitHub's cache keeps its closure from one run to
-      # the next, as a binary cache under its store path, so an entry serves
-      # until the derivation changes. microvm.nix does not expose the
-      # derivation, so it is found in testVm's closure by name.
+      # The runner's QEMU is nixpkgs' qemu_kvm with igloo's overrides for a
+      # smaller closure (`qemu` in nix/runner.nix), which cache.nixos.org
+      # does not hold, and compiling it is most of this job when igloo's
+      # cache lacks it. Every runner takes it from igloo's locked nixpkgs, so
+      # testVm's is every user's. The flake does not output it, so it is
+      # found in testVm's closure by name.
       - name: Find QEMU
         id: qemu
         run: |
@@ -73,22 +79,6 @@ jobs:
           fi
           out=$(nix-store --query --binding out "$drv")
           echo "out=$out" >>"$GITHUB_OUTPUT"
-          echo "key=${out#/nix/store/}" >>"$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        id: restore
-        with:
-          path: ${{ runner.temp }}/qemu
-          key: ${{ steps.qemu.outputs.key }}
-
-      # Only a run on main saves an entry, and a run on main restores only
-      # main's, so an entry holds what this job built on main. QEMU from that
-      # build carries no signature, so this copy alone skips the check; the
-      # substituters keep theirs.
-      - name: Import QEMU
-        if: steps.restore.outputs.cache-hit == 'true'
-        env:
-          QEMU: ${{ steps.qemu.outputs.out }}
-        run: nix copy --from "file://$RUNNER_TEMP/qemu" --no-check-sigs "$QEMU"
 
       # The checks build every package. testVm is a mkRunner call, so building
       # it runs the pin comparison and checkBootFile, and the rest are testVm
@@ -98,14 +88,19 @@ jobs:
       - name: nix flake check
         run: nix flake check --print-build-logs
 
-      # Uncompressed, since the cache compresses what it saves.
-      - name: Export QEMU
-        if: github.ref == 'refs/heads/main' && steps.restore.outputs.cache-hit != 'true'
+      # What a user's host would otherwise build: QEMU, and the package the
+      # home-manager module installs, with the helpers it holds. Each is
+      # pushed with its closure, less what the cache's upstream,
+      # cache.nixos.org, already has. Only main and release tags push, so
+      # the cache holds nothing built from a pull request or another branch.
+      # The cachix CLI is the flake's locked nixpkgs'.
+      - name: Push to the binary cache
+        if:
+          github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref,
+          'refs/tags/v'))
         env:
+          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
           QEMU: ${{ steps.qemu.outputs.out }}
-        run: nix copy --to "file://$RUNNER_TEMP/qemu?compression=none" "$QEMU"
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: github.ref == 'refs/heads/main' && steps.restore.outputs.cache-hit != 'true'
-        with:
-          path: ${{ runner.temp }}/qemu
-          key: ${{ steps.qemu.outputs.key }}
+        run: |
+          cli=$(nix build --no-link --print-out-paths .#default)
+          nix shell --inputs-from . nixpkgs#cachix --command cachix push igloo-vm "$QEMU" "$cli"

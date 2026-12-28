@@ -117,8 +117,9 @@ A VM reaches no network unless its policy says so, which is what the `echo` writ
 a VM with no network, or see [Network](docs/network.md#network-modes) for one that reaches only what
 you list.
 
-The first launch builds the VM, which takes minutes on a cold store. Exiting the shell leaves the VM
-running; `igloo down` stops it.
+The first launch builds the VM, which takes minutes on a cold store; igloo's
+[binary cache](docs/install.md#the-binary-cache) saves compiling QEMU. Exiting the shell leaves the
+VM running; `igloo down` stops it.
 
 ## Documentation
 
