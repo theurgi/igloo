@@ -976,6 +976,11 @@ reaches the provider unexamined, including one asking for a provider-side tool, 
 an MCP connector, that delivers the token somewhere else. A brokered key cannot be sent anywhere
 that way, since it never enters the guest.
 
+Claude Code with a Claude subscription logs in inside the guest, with `/login`, and its login is
+then exposed as described above. igloo does not broker a subscription's token: Anthropic's terms do
+not allow a third-party tool to store or intermediate Claude.ai credentials. To keep the key on the
+host, use an Anthropic API key with an `anthropic-messages` grant.
+
 ## Known limits
 
 - A service is brokered through a profile, igloo's or one a layer defines; a model server on another
@@ -986,9 +991,9 @@ that way, since it never enters the guest.
 - A list of sites stops at the provider. A model call can have the provider fetch a URL, search the
   web or connect to an MCP server, and the provider reaches any address it likes, so workspace data
   can leave that way.
-- Claude Code through `anthropic-messages` is untested against Anthropic itself. The broker passes
-  its requests on as described above, but none has yet been sent to Anthropic with a real key, so it
-  may not work.
+- Claude Code through `anthropic-messages` has been checked against Anthropic only as far as its
+  authentication: its requests reach `api.anthropic.com` through the broker with their headers and
+  body intact, but none has yet been sent with a real key.
 - The broker verifies an upstream's certificate against the root certificates bundled with Bun,
   which it runs on, and no others. A certificate authority the host trusts, through
   `security.pki.certificates` or otherwise, does not reach it, so behind a proxy that intercepts TLS
