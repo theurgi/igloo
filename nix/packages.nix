@@ -122,13 +122,21 @@ let
 
     nativeBuildInputs = [ pkgs.bun ];
 
+    # The bundle names each module by its resolved path, in a comment above
+    # it and in the embedded source map. A copy of `node_modules` resolves
+    # inside the build directory; a link to `cliDeps` would resolve to its
+    # store path, and those names would keep it in this closure.
     buildPhase = ''
       runHook preBuild
       export HOME=$TMPDIR
-      ln -s ${cliDeps}/node_modules node_modules
+      cp -R ${cliDeps}/node_modules node_modules
       bun build --compile --sourcemap src/index.ts --outfile igloo
       runHook postBuild
     '';
+
+    # The Bun runtime the binary carries links against glibc, and nothing
+    # else belongs in the closure.
+    allowedReferences = [ pkgs.glibc ];
 
     installPhase = ''
       runHook preInstall
