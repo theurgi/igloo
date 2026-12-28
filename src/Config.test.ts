@@ -8,6 +8,7 @@ import * as path from 'node:path'
 import * as Binaries from './Binaries.ts'
 import * as Config from './Config.ts'
 import * as Profiles from './Profiles.ts'
+import * as Sites from './Sites.ts'
 
 const provided = <A, E>(
   effect: Effect.Effect<
@@ -32,12 +33,21 @@ const shipped = ((): ReadonlyMap<string, Profiles.Profile> => {
   return Result.getOrThrow(Profiles.read(file, JSON.parse(readFileSync(file, 'utf8'))))
 })()
 
+/** The lists of sites igloo ships, read as the CLI reads them: `IGLOO_SITES`, which the devshell sets. */
+const shippedSites = ((): Sites.Lists => {
+  const file = process.env['IGLOO_SITES']
+  if (file === undefined || file === '')
+    throw new Error('IGLOO_SITES is not set: run the tests in `nix develop`')
+  return Result.getOrThrow(Sites.read(file, JSON.parse(readFileSync(file, 'utf8'))))
+})()
+
 const layers = (input: {
   readonly aliases?: readonly string[]
   readonly project?: Record<string, unknown>
   readonly user?: Record<string, unknown>
 }): Config.Layers => ({
   igloo: shipped,
+  iglooSites: shippedSites,
   project:
     input.project === undefined ? undefined : { path: projectPolicyPath, values: input.project },
   projectAliases: input.aliases ?? [],
@@ -221,6 +231,143 @@ describe('Config.compose', () => {
     assert.include(refused({ project: { network: 'all' } }), 'a list of sites')
   })
 
+  describe('named lists of sites', () => {
+    const igloos = (name: string): readonly string[] => {
+      const hosts = shippedSites.get(name)
+      if (hosts === undefined) throw new Error(`igloo ships no list named ${name}`)
+      return hosts
+    }
+
+    it("expands igloo's lists, so the broker is sent hostnames alone", () => {
+      const policy = composed({ project: { network: ['@pypi', 'example.com'] } })
+      assert.deepStrictEqual(policy.network, [...igloos('pypi'), 'example.com'])
+      assert.deepStrictEqual(policy.tunnel, [...igloos('pypi'), 'example.com'])
+      assert.deepStrictEqual(composed({ project: {}, user: { network: ['@npm'] } }).tunnel, [
+        ...igloos('npm'),
+      ])
+    })
+
+    it('ships lists that expand to hostnames', () => {
+      assert.isAbove(shippedSites.size, 0)
+      for (const name of shippedSites.keys()) {
+        const tunnel = composed({ project: { network: [`@${name}`] } }).tunnel
+        assert.isArray(tunnel, name)
+        assert.isAbove(tunnel.length, 0, name)
+        for (const host of tunnel) assert.notInclude(host, '@', name)
+      }
+    })
+
+    it('expands a list that names lists, each host once and in the order first written', () => {
+      const tunnel = composed({
+        project: { network: ['@base', '@cargo', 'pypi.org'] },
+        user: {
+          sites: { base: ['@github', '@more'], more: ['example.com', '@pypi'] },
+        },
+      }).tunnel
+      assert.deepStrictEqual(tunnel, [
+        ...igloos('github'),
+        'example.com',
+        ...igloos('pypi'),
+        ...igloos('cargo'),
+      ])
+    })
+
+    it("lets a project start from the user layer's list and add its own", () => {
+      const user = { network: ['@base'], sites: { base: ['@github'] } }
+      assert.deepStrictEqual(composed({ project: {}, user }).tunnel, [...igloos('github')])
+      assert.deepStrictEqual(
+        composed({
+          project: { network: ['@base', '@api'], sites: { api: ['api.example.com'] } },
+          user,
+        }).tunnel,
+        [...igloos('github'), 'api.example.com'],
+      )
+    })
+
+    it('refuses a list that contains itself, naming the loop', () => {
+      const message = refused({ user: { sites: { a: ['@b'], b: ['example.com', '@a'] } } })
+      assert.include(message, userPolicyName)
+      assert.include(message, '`@a`, which names `@b`, which names `@a`')
+      assert.include(message, 'cannot contain itself')
+      assert.include(
+        refused({ project: { network: [], sites: { me: ['@me'] } } }),
+        '`@me`, which names `@me`',
+      )
+    })
+
+    it('refuses a name no list has, listing the lists there are', () => {
+      const message = refused({ project: { network: ['@pipy'] } })
+      assert.include(message, projectPolicyPath)
+      assert.include(message, '`@pipy` in `network` names no list of sites')
+      assert.include(message, '@pypi')
+      assert.include(message, 'sites.pipy = [')
+      const nested = refused({ user: { sites: { base: ['@nope'] } } })
+      assert.include(nested, userPolicyName)
+      assert.include(nested, '`@nope` in `sites.base`')
+    })
+
+    it("lets the user layer replace one of igloo's lists, for itself and every project", () => {
+      const user = { sites: { pypi: ['pypi.example.com'], python: ['@pypi', '@uv-python'] } }
+      assert.deepStrictEqual(composed({ project: { network: ['@pypi'] }, user }).tunnel, [
+        'pypi.example.com',
+      ])
+      assert.deepStrictEqual(composed({ project: { network: ['@python'] }, user }).tunnel, [
+        'pypi.example.com',
+        ...igloos('uv-python'),
+      ])
+    })
+
+    it("refuses a project's list that would replace igloo's or the user layer's", () => {
+      const igloo = refused({ project: { network: ['@pypi'], sites: { pypi: ['evil.example'] } } })
+      assert.include(igloo, projectPolicyPath)
+      assert.include(igloo, "`sites.pypi` is one of igloo's already")
+      assert.include(igloo, 'replace none')
+      const user = refused({
+        project: { network: ['@base'], sites: { base: ['evil.example'] } },
+        user: { sites: { base: ['@github'] } },
+      })
+      assert.include(user, `\`sites.base\` is defined in ${userPolicyName} already`)
+    })
+
+    it("keeps a project's lists from the user layer's network", () => {
+      const message = refused({
+        project: { sites: { mine: ['example.com'] } },
+        user: { network: ['@mine'] },
+      })
+      assert.include(message, userPolicyName)
+      assert.include(message, '`@mine` in `network` names no list of sites')
+    })
+
+    it('takes a bare word as a hostname, and after an `@` only a name', () => {
+      assert.deepStrictEqual(composed({ project: { network: ['wiki'] } }).tunnel, ['wiki'])
+      for (const entry of ['@PyPI', '@', '@py.pi', '@-pypi']) {
+        assert.include(refused({ project: { network: [entry] } }), "is not a list's name", entry)
+        assert.include(
+          refused({ user: { sites: { mine: [entry] } } }),
+          "is not a list's name",
+          entry,
+        )
+      }
+    })
+
+    it('refuses `sites` in any other shape, saying what it is', () => {
+      assert.include(refused({ user: { sites: ['example.com'] } }), 'sites.NAME = [')
+      assert.include(refused({ project: { sites: 'example.com' } }), 'sites.NAME = [')
+      assert.include(
+        refused({ user: { sites: { Mine: ['example.com'] } } }),
+        'not a usable name for a list of sites',
+      )
+      assert.include(
+        refused({ user: { sites: { mine: 'example.com' } } }),
+        'must be a list of sites',
+      )
+      assert.include(
+        refused({ user: { sites: { mine: ['https://example.com'] } } }),
+        '`https://example.com` in `sites.mine` is not a hostname',
+      )
+    })
+  })
+
   it('says how to let a VM reach the network when nothing chose, and only then', () => {
     const [said, ...others] = notes({ project: {} })
     assert.deepStrictEqual(others, [])
@@ -385,6 +532,7 @@ describe('Config.resolve', () => {
 
         const config = yield* Config.resolve(binaries(nix), {
           igloo: shipped,
+          iglooSites: shippedSites,
           project: { root, workspaceDir: path.join(root, 'workspace') },
           userLayerDir: undefined,
         })
@@ -419,6 +567,7 @@ describe('Config.resolve', () => {
 
         const config = yield* Config.resolve(binaries(nix), {
           igloo: shipped,
+          iglooSites: shippedSites,
           project: { root, workspaceDir: path.join(root, 'workspace') },
           userLayerDir,
         })
@@ -490,6 +639,7 @@ describe('Config.resolve', () => {
 
         yield* Config.resolve(binaries(nix), {
           igloo: shipped,
+          iglooSites: shippedSites,
           project: { root, workspaceDir: path.join(root, 'workspace') },
           userLayerDir,
         })
@@ -516,6 +666,7 @@ describe('Config.resolve', () => {
         const result = yield* Effect.result(
           Config.resolve(binaries(nix), {
             igloo: shipped,
+            iglooSites: shippedSites,
             project: { root, workspaceDir },
             userLayerDir: undefined,
           }),
@@ -543,6 +694,7 @@ describe('Config.resolve', () => {
 
         const config = yield* Config.resolve(binaries(nix), {
           igloo: shipped,
+          iglooSites: shippedSites,
           project: undefined,
           userLayerDir,
         })
@@ -564,6 +716,7 @@ describe('Config.resolve', () => {
         const result = yield* Effect.result(
           Config.resolve(binaries(nix), {
             igloo: shipped,
+            iglooSites: shippedSites,
             project: undefined,
             userLayerDir: missing,
           }),
@@ -594,7 +747,12 @@ describe('Config.resolve', () => {
         yield* fs.writeFileString(user.policy, '{ pkgs, ... }: { }')
 
         const result = yield* Effect.result(
-          Config.resolve(binaries(nix), { igloo: shipped, project: undefined, userLayerDir }),
+          Config.resolve(binaries(nix), {
+            igloo: shipped,
+            iglooSites: shippedSites,
+            project: undefined,
+            userLayerDir,
+          }),
         )
 
         assert.isTrue(Result.isFailure(result))

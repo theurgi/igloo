@@ -576,6 +576,24 @@ lib.mapAttrs refusedOnEvaluation {
     ) "profile-defined-once: two definitions of one profile were merged";
     pkgs.runCommandLocal "igloo-check-profile-defined-once" { } "touch $out";
 
+  # A list of sites is a list: two modules defining one name join their
+  # entries, as any list option's, rather than conflict.
+  sites-joined =
+    let
+      sites =
+        (homeConfig [
+          { programs.igloo.policy.sites.base = [ "@github" ]; }
+          { programs.igloo.policy.sites.base = [ "example.com" ]; }
+        ]).programs.igloo.policy.sites;
+    in
+    assert lib.assertMsg (
+      builtins.sort builtins.lessThan sites.base == [
+        "@github"
+        "example.com"
+      ]
+    ) "sites-joined: two modules' lists became ${builtins.toJSON sites}";
+    pkgs.runCommandLocal "igloo-check-sites-joined" { } "touch $out";
+
   # A guest module is imported by the user layer from where it sits, so
   # the layer depends on the whole store path around it and the module's
   # relative imports resolve: `guest.nix` imports `writable-store.nix`

@@ -481,6 +481,7 @@ describe('a profile, from its definition to the broker', () => {
     const composed = Result.getOrThrow(
       Config.compose({
         igloo: shipped(),
+        iglooSites: new Map(),
         project: {
           path: `${root}/igloo-policy.nix`,
           values: { network: [], ...layers.project },

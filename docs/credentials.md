@@ -530,6 +530,9 @@ project's `network` reaches `openrouter.ai`, and is refused where it does not
   and with no site listed. So an ordinary GitHub URL just works, a remote reads as the URL it was
   cloned from, and `gh` finds its repository from it.
 
+The [`@github`](network.md#github) list adds GitHub's downloads, archives and releases' files, which
+no grant answers. What else listing it beside a grant lets through is in its entry.
+
 A project has at most one `github` credential: a request to the API may name no repository, so the
 broker could not tell which of two pays. List every repository in the one.
 

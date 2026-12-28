@@ -5,6 +5,7 @@
   landlock,
   pkgs,
   profiles,
+  sites,
   storeView,
 }:
 pkgs.mkShell {
@@ -67,6 +68,9 @@ pkgs.mkShell {
     # The broker profiles igloo ships, as the package carries them, for the
     # CLI run from the checkout and for the tests.
     export IGLOO_PROFILES="${profiles}"
+
+    # The lists of sites igloo ships, the same way.
+    export IGLOO_SITES="${sites}"
 
     # Frozen, so a `bun.lock` that disagrees with `package.json` fails
     # here rather than being rewritten on the way into a shell. Changing

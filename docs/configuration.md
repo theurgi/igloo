@@ -199,8 +199,8 @@ Without a disk, `igloo up` stops with a message saying to set one.
   running is stopped. `docker system prune` frees what is no longer used.
 - **What it reaches.** An image is pulled, and a container connects, through the
   [tunnel](network.md#the-tunnel), so both reach what the guest reaches. Under a list of sites,
-  Docker Hub needs `registry-1.docker.io`, `auth.docker.io` and `production.cloudfront.docker.com`,
-  and whatever a build downloads needs its own hosts listed.
+  Docker Hub needs [`@docker-hub`](network.md#named-lists), and whatever a build downloads needs its
+  own hosts listed.
 - **The proxy's address is another one.** `127.0.0.1` in a container is the container's own, so with
   this option `HTTPS_PROXY` is `http://192.0.2.1:3129`, in the guest and in every container. It is
   the same tunnel. A container does not reach the broker's own port, `127.0.0.1:3128`, and so no
@@ -259,7 +259,8 @@ directory: a plain attribute set, not a function and not a NixOS module.
 ```nix
 {
   network = [
-    "registry.npmjs.org"
+    "@github"
+    "@npm"
   ];
   ports = [ 5173 ];
   mem = 16384;
@@ -344,12 +345,20 @@ The guest formats it the first time it boots with it.
   the file as well.
 
 **`network`** is `"none"`, `"internet"`, or a list of the sites the VM may reach, as in
-`network = [ "pypi.org" "files.pythonhosted.org" ];`. Set in the user layer, it is the default for
-every project; set in a project, it replaces that default, a list included. The default is `"none"`,
-so that whatever a VM reaches is something you wrote down: an agent needs `"internet"`, or a list,
+`network = [ "@pypi" "docs.example.com" ];`, each a hostname or a
+[named list](network.md#named-lists) of them. Set in the user layer, it is the default for every
+project; set in a project, it replaces that default, a list included. The default is `"none"`, so
+that whatever a VM reaches is something you wrote down: an agent needs `"internet"`, or a list,
 before it can reach its model. `[ ]` reaches only what a brokered credential or a model server does.
 [Network](network.md#network-modes) describes what each reaches, and
 [listing sites](network.md#listing-sites) the rules a site follows.
+
+**`sites`** defines named lists of sites, each a list of hostnames and other lists' `"@name"`s, as
+`sites.base = [ "@github" "@nix" ];`, for a `network` to name as `"@base"`. Defining one lets
+nothing through. igloo's own, such as `@npm` and `@pypi`, sit beneath both layers. The user layer
+may define its own or replace one of igloo's by its name, as `sites.pypi = [ "pypi.example.com" ];`
+does for a mirror; a project may define its own, for itself, and replace neither igloo's nor the
+user layer's. [Named lists](network.md#named-lists) lists igloo's, and what `@github` lets out.
 
 **`ports`** publishes guest ports on the host's loopback, as a number for the same port on both
 sides or as `{ guest = 5173; host = 5174; }`. It is the project's alone.
@@ -390,11 +399,11 @@ project's value replaces the user layer's, and a project's `null` connects direc
   programs.igloo.policy = {
     mem = 8192;
     vcpu = 6;
-    network = [
-      "registry.npmjs.org"
-      "pypi.org"
-      "files.pythonhosted.org"
+    sites.base = [
+      "@github"
+      "@nix"
     ];
+    network = [ "@base" ];
     secrets.openrouter = {
       source.command = [
         "pass"

@@ -24,6 +24,7 @@ import * as Profiles from './Profiles.ts'
 import * as Project from './Project.ts'
 import * as Projects from './Projects.ts'
 import * as Report from './Report.ts'
+import * as Sites from './Sites.ts'
 import * as Spec from './Spec.ts'
 import * as Templates from './Templates.ts'
 import * as Tls from './Tls.ts'
@@ -173,6 +174,7 @@ const specFor = Effect.fnUntraced(function* (input: { readonly cid: Option.Optio
   const shipped = yield* Profiles.shipped(env['IGLOO_PROFILES'])
   const config = yield* Config.resolve(bins, {
     igloo: shipped,
+    iglooSites: yield* Sites.shipped(env['IGLOO_SITES']),
     project: { root: project.root, workspaceDir: project.workspaceDir },
     userLayerDir,
   })
@@ -799,6 +801,7 @@ const profileCheck = Command.make(
       const project = yield* Project.findIfAny(process.cwd())
       const composed = yield* Config.resolve(bins, {
         igloo: yield* Profiles.shipped(env['IGLOO_PROFILES']),
+        iglooSites: yield* Sites.shipped(env['IGLOO_SITES']),
         project:
           project === undefined
             ? undefined

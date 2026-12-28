@@ -173,7 +173,8 @@ in
     policy = lib.mkOption {
       # Freeform but for `profiles`, whose entries are each one definition:
       # merged as any other attribute set, two modules defining a profile
-      # of the same name would join their sets into one neither wrote.
+      # of the same name would join their sets into one neither wrote. And
+      # `sites`, whose lists two modules join, as any list option's.
       type = lib.types.submodule {
         freeformType = lib.types.attrsOf lib.types.anything;
         options.profiles = lib.mkOption {
@@ -185,11 +186,29 @@ in
             flake, or one of igloo's replaced. One definition per name.
           '';
         };
+        options.sites = lib.mkOption {
+          type = lib.types.attrsOf (lib.types.listOf lib.types.anything);
+          default = { };
+          example = lib.literalExpression ''
+            {
+              base = [ "@github" "@nix" ];
+              pypi = [ "pypi.example.com" ];
+            }
+          '';
+          description = ''
+            Lists of sites this user defines, each by name, for any
+            layer's `network` to name as `"@name"`: each entry a
+            hostname, or another list's `"@name"`. One of igloo's is
+            replaced by defining a list of its name. Defining a list lets
+            nothing through until a `network` names it. Modules that
+            define the same list join their entries.
+          '';
+        };
       };
       default = { };
       example = lib.literalExpression ''
         {
-          network = [ "pypi.org" "files.pythonhosted.org" ];
+          network = [ "@github" "@pypi" ];
           mem = 8 * 1024;
           vcpu = 4;
         }
