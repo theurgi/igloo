@@ -258,11 +258,6 @@ Inside the guest, `igloo-refused` lists what the broker refused most recently an
 interactive shell's prompt says when something new was:
 [what was refused, from inside the guest](credentials.md#what-was-refused-from-inside-the-guest).
 
-### `igloo fallback`
-
-Open a sandbox on the host with the same `/workspace` and `/root`, for when the VM will not boot.
-See [Troubleshooting](troubleshooting.md#igloo-fallback).
-
 ### `igloo profile check <name>`
 
 Check a broker profile against its service's spec: what each set allows there, by group, the rules
@@ -289,9 +284,8 @@ igloo up --cid 70000
 Override the guest's CID, which is otherwise derived from the project's path. Use it only when two
 projects' derived CIDs collide, which shows as the second VM's QEMU exiting during boot. The
 override is not remembered, so pass the same `--cid` to every command for that project: `up`,
-`attach`, `down` and `fallback`. Pick a value from 65536 to 4294967294. `ls` cannot read a smaller
-one back, and shows such a VM with no CID. `init`, `ls`, `doctor`, `report` and `down --all` ignore
-`--cid`.
+`attach` and `down`. Pick a value from 65536 to 4294967294. `ls` cannot read a smaller one back, and
+shows such a VM with no CID. `init`, `ls`, `doctor`, `report` and `down --all` ignore `--cid`.
 
 ### Built-in flags
 

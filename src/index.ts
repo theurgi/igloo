@@ -14,7 +14,6 @@ import * as Broker from './broker.ts'
 import * as BrokerLog from './BrokerLog.ts'
 import * as Config from './Config.ts'
 import * as Evaluation from './Evaluation.ts'
-import * as Fallback from './Fallback.ts'
 import * as Flake from './Flake.ts'
 import * as Format from './Format.ts'
 import * as LaunchInputs from './LaunchInputs.ts'
@@ -488,66 +487,6 @@ const restart = Command.make(
   ),
 )
 
-/**
- * Succeeds with 129, a shell's status for a hangup, when this process receives
- * SIGHUP. Closing the terminal window sends one, and its default action ends
- * the process on the spot — before any finalizer, including the one that ends
- * what a fallback session left running.
- */
-const hangup = Effect.callback<number>(resume => {
-  const onHangup = () => {
-    resume(Effect.succeed(129))
-  }
-  process.once('SIGHUP', onHangup)
-  return Effect.sync(() => {
-    process.off('SIGHUP', onHangup)
-  })
-})
-
-/**
- * The escape hatch, and the one command that does not need the VM path to work:
- * no key, no configuration, no generated flake and no build. Each of those is
- * something that can be why the VM will not start.
- */
-const fallback = Command.make(
-  'fallback',
-  {},
-  Effect.fn(function* () {
-    const project = yield* projectFor(yield* igloo)
-    // Both would be writing the same `/root`, which is worth saying once. Not a
-    // refusal: a VM that is up but unreachable is one of the reasons to be here.
-    if (yield* Vm.isRunning(bins, project.id)) {
-      yield* Effect.sync(() =>
-        process.stderr.write(
-          `igloo: ${project.label} is running — \`igloo attach\` opens a shell in the VM itself. This sandbox shares its /root.\n`,
-        ),
-      )
-    }
-    const code = yield* Effect.raceFirst(
-      Fallback.run(
-        bins,
-        {
-          homeSource: project.homeDir,
-          id: project.id,
-          label: project.label,
-          logDir: project.logDir,
-          runnerRootLink: project.runnerRootLink,
-          workspaceSource: project.workspaceDir,
-        },
-        { env, user: env['USER'] ?? 'root' },
-      ),
-      hangup,
-    )
-    yield* Effect.sync(() => {
-      process.exitCode = code
-    })
-  }),
-).pipe(
-  Command.withDescription(
-    'Open a host-side sandbox with the same layout, for when the VM will not boot',
-  ),
-)
-
 // `withDefault` is not optional decoration: a `Flag.Boolean` without one is a
 // *required* flag, so `igloo down` would refuse to run without `--all`.
 const all = Flag.Boolean('all').pipe(
@@ -855,19 +794,7 @@ const profile = Command.make('profile').pipe(
 // not have. The exit status is still the runtime's: 1 on a failure, 130 on an
 // interrupt.
 igloo.pipe(
-  Command.withSubcommands([
-    init,
-    up,
-    attach,
-    restart,
-    fallback,
-    down,
-    ls,
-    log,
-    profile,
-    doctor,
-    report,
-  ]),
+  Command.withSubcommands([init, up, attach, restart, down, ls, log, profile, doctor, report]),
   Command.run({ version: packageJson.version }),
   // oxlint-disable-next-line effecttsgo/strict-effect-provide -- the entry point
   Effect.provide(BunServices.layer),

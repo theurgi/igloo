@@ -129,8 +129,8 @@ VM running; `igloo down` stops it.
 - [Configuration](docs/configuration.md) — the layers, and every policy setting.
 - [Network](docs/network.md) — network modes, tunnel destinations and published ports.
 - [Credentials](docs/credentials.md) — brokering, delivering, and pointing an agent at the broker.
-- [Troubleshooting](docs/troubleshooting.md) — `igloo doctor`, boot records, `igloo report`, the
-  drift report and `igloo fallback`.
+- [Troubleshooting](docs/troubleshooting.md) — `igloo doctor`, boot records, `igloo report` and the
+  drift report.
 
 ## Contributing
 

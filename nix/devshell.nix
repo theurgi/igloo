@@ -22,6 +22,8 @@ pkgs.mkShell {
   # is the CLI's, which makes the broker's TLS certificate with it, as the
   # installed package does. `tinyproxy` and `microsocks` are the host
   # check's: an HTTP proxy and a SOCKS5 one for the broker to go through.
+  # So is `bubblewrap`, which runs virtiofsd where it cannot make its own
+  # sandbox.
   buildInputs = import ./core-packages.nix pkgs ++ [
     pkgs.bubblewrap
     pkgs.bun
@@ -34,12 +36,6 @@ pkgs.mkShell {
     pkgs.util-linux
   ];
   shellHook = ''
-    # Current bubblewrap has no setuid mode and works through unprivileged
-    # user namespaces, so a setuid wrapper at a fixed path refuses to
-    # exec. Point at this devshell's own binary so no host install is
-    # needed. Only the fallback sandbox runs it.
-    export IGLOO_BWRAP="${pkgs.bubblewrap}/bin/bwrap"
-
     # What the store's virtio-fs daemon runs under, restricting its
     # /nix/store to the runner's closure.
     export IGLOO_STORE_VIEW="${storeView}/bin/igloo-store-view"

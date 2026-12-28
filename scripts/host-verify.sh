@@ -50,7 +50,7 @@ repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
 # Checked before anything is created, so a run that cannot start leaves nothing.
 unset_vars=()
-for var in IGLOO_BWRAP IGLOO_LANDLOCK IGLOO_SSH_PROXY IGLOO_STORE_VIEW IGLOO_VIRTIOFSD; do
+for var in IGLOO_LANDLOCK IGLOO_SSH_PROXY IGLOO_STORE_VIEW IGLOO_VIRTIOFSD; do
 	[ -n "${!var:-}" ] || unset_vars+=("$var")
 done
 if [ ${#unset_vars[@]} -gt 0 ]; then
@@ -196,7 +196,6 @@ say ""
 	echo "systemd   $(systemctl --version | head -1)"
 	echo "sandbox   $(nix config show sandbox 2>&1)"
 	echo
-	echo "IGLOO_BWRAP      ${IGLOO_BWRAP}"
 	echo "IGLOO_SSH_PROXY  ${IGLOO_SSH_PROXY}"
 	echo "IGLOO_STORE_VIEW ${IGLOO_STORE_VIEW}"
 	echo "IGLOO_VIRTIOFSD  ${IGLOO_VIRTIOFSD}"
@@ -873,82 +872,6 @@ if [ -d "$project/.igloo" ]; then
 	rm "$project/workspace"
 	mv "$scratch/linked-workspace" "$project/workspace"
 
-	# ---- the fallback sandbox, before there is a VM, which is the whole point --
-	#
-	# A piped script stands in for the interactive shell, so the step's output
-	# carries bash complaining that it cannot set the terminal process group.
-	# That is the pipe, not the sandbox: with a terminal the shell shares this
-	# process's session and job control works.
-	section "the fallback sandbox, before there is a VM, which is the whole point"
-	cat >"$scratch/fallback-input" <<-'EOF'
-		echo "PWD=$PWD"
-		echo "HOME=$HOME"
-		echo "MARKER=[${IGLOO_VERIFY_MARKER:-unset}]"
-		touch /workspace/fallback-workspace /root/fallback-home
-		touch /nix/fallback-nope 2>&1 | tail -1
-		sleep 7331 &
-		exit 7
-	EOF
-
-	# Exported so the check can see whether it crosses: the sandbox clears the
-	# environment, so a credential in the shell that typed the command stays out.
-	export IGLOO_VERIFY_MARKER=present
-	step fallback -- bash -c "'$repo/bin/igloo' fallback <'$scratch/fallback-input'"
-	fallback_code=$?
-	unset IGLOO_VERIFY_MARKER
-	keep_boot fallback
-
-	if [ "$fallback_code" = 7 ] &&
-		grep -q '^PWD=/workspace$' "$out/steps/fallback.txt" &&
-		grep -q '^HOME=/root$' "$out/steps/fallback.txt" &&
-		grep -q '^MARKER=\[unset\]$' "$out/steps/fallback.txt" &&
-		grep -q 'Read-only file system' "$out/steps/fallback.txt" &&
-		[ -e "$project/workspace/fallback-workspace" ] &&
-		[ -e "$project/.igloo/home/fallback-home" ] &&
-		grep -q '"event":"sandbox"' "$out/artifacts/logs/fallback/boot.jsonl"; then
-		verdict PASS fallback "the sandbox mirrors the VM's layout, carries none of the host's environment, and returns the shell's status"
-	else
-		verdict FAIL fallback "read steps/fallback.txt — the shell exited $fallback_code"
-	fi
-	rm -f "$project/workspace/fallback-workspace" "$project/.igloo/home/fallback-home"
-
-	# The `sleep` the input leaves in the background dies with the session: the
-	# sandbox has no PID namespace, so only its scope reaches it. Checked for the
-	# scope by name too, since a session that never opened leaves no `sleep`
-	# either.
-	if pgrep -f '^sleep 7331$' >/dev/null; then
-		pkill -f '^sleep 7331$'
-		verdict FAIL fallback-scope "a job left in the background outlived the session — the trail's \`scope\` in artifacts/logs/fallback/boot.jsonl says whether it had one"
-	elif grep -q '"scope":"igloo-' "$out/artifacts/logs/fallback/boot.jsonl" 2>/dev/null; then
-		verdict PASS fallback-scope "a job left running in the background dies with the session"
-	else
-		verdict FAIL fallback-scope "the session had no scope — read steps/fallback.txt; \`igloo doctor\` checks the user manager"
-	fi
-
-	# The property it exists for: nothing on this path goes through what can be
-	# the reason the VM will not start. A policy file `up` refuses outright is
-	# the cheapest way to make that concrete, and it refuses before any build.
-	printf '{ network = "nonsense"; }\n' >"$project/igloo-policy.nix"
-	if step fallback-up-refused -- "$repo/bin/igloo" up; then up_refused=no; else up_refused=yes; fi
-	step fallback-broken -- bash -c "'$repo/bin/igloo' fallback <'$scratch/fallback-input'"
-	fallback_broken=$?
-	rm -f "$project/igloo-policy.nix" "$project/workspace/fallback-workspace" \
-		"$project/.igloo/home/fallback-home"
-
-	# The refusal is checked by its message, not only by the status: `up` exits
-	# non-zero for plenty of reasons, and the one this pairs with is the policy
-	# file. A check that stops short of the reason is not a check of it.
-	if [ "$up_refused" = yes ] &&
-		grep -q 'not "nonsense"' "$out/steps/fallback-up-refused.txt" &&
-		[ "$fallback_broken" = 7 ]; then
-		verdict PASS fallback-independent "a configuration that stops \`up\` dead does not stop the fallback"
-	elif [ "$up_refused" = no ] ||
-		! grep -q 'not "nonsense"' "$out/steps/fallback-up-refused.txt"; then
-		verdict FAIL fallback-independent "\`up\` did not refuse the policy file by name — read steps/fallback-up-refused.txt"
-	else
-		verdict FAIL fallback-independent "the fallback did not open with a broken policy file — read steps/fallback-broken.txt"
-	fi
-
 	# ---- evaluation reads and fetches nothing it was not given --
 	#
 	# A policy file and a content layer are both Nix that igloo evaluates as
@@ -1148,8 +1071,7 @@ EOF
 	# ---- the first launch --
 	#
 	# With no project layer: the units it starts, what the guest sees of its
-	# shares and the store, the fallback beside a running VM, and what `down`
-	# leaves.
+	# shares and the store, and what `down` leaves.
 	section "the first launch"
 	if step up -- "$repo/bin/igloo" up; then
 		vm_up=yes
@@ -1201,9 +1123,8 @@ EOF
 		verdict PASS boot-record "the launch left a trail, a summary, and the units' logs in one directory"
 	fi
 
-	# One unit per share, and only the store's under igloo-store-view — with
-	# nothing on the launch path under bubblewrap, which only the fallback runs.
-	# All of it is visible in the program each unit execs.
+	# One unit per share, and only the store's under igloo-store-view, which is
+	# visible in the program each unit execs.
 	# Every claim below reads the same file, so an empty one is "no evidence"
 	# rather than three passes for a VM that never started.
 	if no_evidence "$out/artifacts/unit-properties.txt"; then
@@ -1217,11 +1138,10 @@ EOF
 		fi
 
 		viewed=$(grep -c '^ExecStart path=.*igloo-store-view' "$out/artifacts/unit-properties.txt")
-		wrapped=$(grep -c '^ExecStart path=.*bwrap' "$out/artifacts/unit-properties.txt")
-		if [ "$viewed" = "1" ] && [ "$wrapped" = "0" ]; then
-			verdict PASS only-store-viewed "exactly one daemon runs under igloo-store-view, and none under bubblewrap"
+		if [ "$viewed" = "1" ]; then
+			verdict PASS only-store-viewed "exactly one daemon runs under igloo-store-view"
 		else
-			verdict FAIL only-store-viewed "$viewed units exec igloo-store-view and $wrapped exec bwrap; expected the store's alone, under igloo-store-view"
+			verdict FAIL only-store-viewed "$viewed units exec igloo-store-view; expected the store's alone"
 		fi
 
 		# The program, not the argument vector: virtiofsd-run is a member of the
@@ -1297,7 +1217,7 @@ EOF
 		else
 			{
 				unsandboxed sandboxed
-				unsandboxed 'no user namespace' "$IGLOO_BWRAP" --unshare-user --disable-userns --dev-bind / / --
+				unsandboxed 'no user namespace' bwrap --unshare-user --disable-userns --dev-bind / / --
 			} >"$out/artifacts/virtiofsd-unsandboxed.txt" 2>&1
 			if ! grep -qx '=== sandboxed: running, socket bound' "$out/artifacts/virtiofsd-unsandboxed.txt"; then
 				verdict FAIL virtiofsd-refuses-unsandboxed "the daemon did not serve with its sandbox either, so this shows nothing — read artifacts/virtiofsd-unsandboxed.txt"
@@ -1507,17 +1427,6 @@ EOF
 			fi
 		fi
 
-	fi
-
-	# With a runner built, the guest's profile comes first on the fallback's
-	# PATH: the agents are declared for the guest and are not on the host.
-	if [ -n "$vm_up" ]; then
-		step fallback-guest -- bash -c "echo 'command -v bash' | '$repo/bin/igloo' fallback"
-		if grep -q '^/nix/store/[^/]*-system-path/bin/bash$' "$out/steps/fallback-guest.txt"; then
-			verdict PASS fallback-guest "with a runner built, the fallback's PATH starts with the guest's packages"
-		else
-			verdict FAIL fallback-guest "bash did not come from the guest's profile — read steps/fallback-guest.txt"
-		fi
 	fi
 
 	# `restart` boots the guest again rather than reattaching: its boot id
@@ -4475,9 +4384,6 @@ run_time=$(printf '%dm%02ds' $((run_ms / 60000)) $((run_ms / 1000 % 60)))
 	echo "- What a content module cannot set: \`nix flake check\` checks it, with"
 	echo "  no host needed."
 	echo "- \`igloo attach\` and terminal resize: interactive, so check by hand."
-	echo "- The fallback sandbox with a terminal. The checks here drive it from a"
-	echo "  pipe, which proves the layout, the cleared environment and the exit"
-	echo "  status but not job control or a resize — those need a real tty."
 	echo "- A credential source that prompts — gpg-agent, a hardware touch. The"
 	echo "  sources here answer immediately, so the 120s budget and the terminal"
 	echo "  handoff are unexercised."

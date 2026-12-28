@@ -134,37 +134,6 @@ starting it. The guest then has no brokered credential and no tunnel, and `igloo
 broker as `stopped` and says so. Run `igloo up` in the project to start it again. The VM keeps
 running.
 
-## `igloo fallback`
-
-```sh
-igloo fallback
-```
-
-A shell on the host, in a bubblewrap sandbox laid out like the guest: the project's workspace at
-`/workspace`, where it starts, and the guest's home at `/root`. It is for when the VM will not boot.
-It needs only the project's marker and bubblewrap: no build, no configuration, no key and no VM,
-since any of those can be why the VM will not start.
-
-**The isolation is much weaker than a VM's.** The sandbox shares the host's kernel and the host's
-network, with no network policy applied and no broker, so brokered credentials do not work there. It
-has the whole Nix store and `/etc` read-only, and runs as you. It does keep out the environment of
-the shell that started it: everything is cleared except `TERM`, `COLORTERM`, `LANG`, `LC_ALL`,
-`NIX_SSL_CERT_FILE`, `SSL_CERT_FILE`, `TERMINFO` and `TZ`, so a credential exported there does not
-follow you in.
-
-- **`PATH`** starts with the guest's packages, as of the last VM that was built for the project,
-  then the host's `PATH`, then `/root/.bun/bin` and `/root/.local/bin`. With no VM built yet, only
-  the host's tools are there.
-- **Startup files in `/root` are not read.** They were written by whatever ran in the guest, and
-  this shell runs on the host as you. `. ~/.bash_profile` reads them anyway, if you decide to.
-- **Leaving the shell** ends the session, and anything it left running is stopped with it, because
-  the sandbox runs in a systemd scope of its own. If systemd cannot provide one, a note says that
-  leftover processes will keep running.
-- **If the VM is running** too, a note says so: both are writing the same `/root`.
-
-The session is recorded under `.igloo/logs/` like a launch, with the sandbox's full bubblewrap
-command line and the shell's exit status.
-
 ## Messages and what to do
 
 | Message                                                 | What to do                                                                                                                          |
@@ -221,7 +190,6 @@ remedies `doctor` prints.
 | `IGLOO_REVISION`    | That flake's commit, for `igloo report`. Set by the package if known.        |
 | `IGLOO_USER_LAYER`  | The user layer's directory. Set by the home-manager module.                  |
 | `IGLOO_BROKER`      | The broker. Set by the package.                                              |
-| `IGLOO_BWRAP`       | `bwrap`. Set by the package.                                                 |
 | `IGLOO_LANDLOCK`    | The helper the broker and the published ports run under. Set by the package. |
 | `IGLOO_SSH_PROXY`   | systemd's `systemd-ssh-proxy`. Set by the package.                           |
 | `IGLOO_STORE_VIEW`  | The helper that restricts a guest's store. Set by the package.               |

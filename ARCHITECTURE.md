@@ -47,7 +47,7 @@ checked there, and a claim here that the code does not bear out is a bug in one 
 The CLI also runs programs igloo did not write: `nix`; `systemd-run` and `systemctl`, against the
 user's systemd manager; QEMU, through the runner's `microvm-run`; `virtiofsd`, one per share; `ssh`,
 reaching the guest's sshd over vsock through systemd's `systemd-ssh-proxy`; `ssh-keygen` and
-`openssl`, for the keys a project keeps; and `bwrap`, for `igloo fallback` only.
+`openssl`, for the keys a project keeps.
 
 ## A running VM
 
@@ -166,7 +166,6 @@ tests run, in `src/broker.proxy.test.ts`.
 | `Secrets.ts`                   | Fetching credential values into files on the runtime tmpfs. No value is returned from it.        |
 | `Tls.ts`                       | The broker's TLS certificate and the authority the guest trusts, made with `openssl`.            |
 | `broker.ts`                    | The broker: brokered requests, the tunnel, and what the guest is told to reach them.             |
-| `Fallback.ts`                  | `igloo fallback`'s bubblewrap sandbox, for when a VM will not start.                             |
 | `Preflight.ts`                 | `igloo doctor`'s checks, each failure with a remedy.                                             |
 | `BootLog.ts`                   | The record each launch leaves under `.igloo/logs/`.                                              |
 | `BrokerLog.ts`                 | `igloo log`: the broker's log read back, filtered and followed, with nothing a terminal acts on. |
@@ -719,9 +718,6 @@ the old one.
 ## Outside the invariants
 
 - What the README's [threat model](README.md#what-it-protects-against) says igloo does not protect.
-- **`igloo fallback`**, which is weaker isolation by design: a bubblewrap sandbox on the host's
-  kernel and network, with the whole store read-only. It clears the environment and does not source
-  `/root`'s startup files, which the guest writes (`Fallback.argv`).
 - **`attach`, and the readiness checks `up` makes,** run `ssh` to the guest's sshd as the user,
   without a unit's confinement.
 - **`igloo report`'s redaction.** It replaces what identifies by the fields igloo writes, by the

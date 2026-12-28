@@ -273,8 +273,8 @@ export const render = (entry: Entry, time: (iso: string) => string = localTime):
 
 /**
  * The newest log a broker of this project's wrote, or `undefined` for none. Not
- * always the latest boot record's: an `up` that found the broker running, or an
- * `igloo fallback`, leaves a newer record with no broker in it.
+ * always the latest boot record's: an `up` that found the broker running leaves
+ * a newer record with no broker in it.
  */
 const newest = Effect.fnUntraced(function* (logDir: string) {
   const fs = yield* FileSystem.FileSystem

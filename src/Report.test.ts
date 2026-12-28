@@ -90,18 +90,6 @@ const record: Report.BootRecord = {
         }),
         json({ event: 'runner', path: '/nix/store/0abc-microvm-qemu-acme-widgets', t: '2' }),
         json({ event: 'note', message: `booting acme-widgets (cid ${String(cid)})`, t: '2' }),
-        // A fallback session's: `scope` here is a unit, not a repository.
-        json({
-          argv: [
-            '/nix/store/0def-bubblewrap/bin/bwrap',
-            '--bind',
-            `${root}/workspace`,
-            '/workspace',
-          ],
-          event: 'sandbox',
-          scope: `igloo-acme-widgets-${cidHex}-fallback.scope`,
-          t: '3',
-        }),
         '',
       ].join('\n'),
     },
@@ -265,10 +253,6 @@ describe('Report.render', () => {
       `while building ${placeholder.root}/.igloo/runner on ${placeholder.hostName} for ${placeholder.email}`,
     )
     assert.include(report, `launching ${placeholder.label} from ${placeholder.root}`)
-    assert.include(
-      report,
-      `"scope":"igloo-${placeholder.label}-${placeholder.cidHex}-fallback.scope"`,
-    )
     assert.include(report, `booting ${placeholder.label} (cid ${placeholder.cid})`)
     assert.include(report, `/nix/store/0abc-microvm-qemu-${placeholder.label}`)
     assert.include(report, `${placeholder.label} login: root`)

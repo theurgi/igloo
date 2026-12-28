@@ -92,48 +92,6 @@ const exited = (code: number, reason: string): string =>
   `exited ${code}${reason === '' ? '' : `: ${reason}`}`
 
 /**
- * The top-level directories of `/` that hold an autofs mount at or under them,
- * parsed from `/proc/self/mountinfo`. The fstype sits after the ` - `
- * separator and the mount point is field index 4, so `/mnt/backup` → `mnt`.
- */
-const autofsTopLevelDirs = (mountinfo: string): ReadonlySet<string> =>
-  new Set(
-    mountinfo
-      .split('\n')
-      .filter(line => line.includes(' - autofs '))
-      .map(line => line.split(' ')[4])
-      .filter((mp): mp is string => mp?.startsWith('/') ?? false)
-      .map(mp => mp.split('/')[1] ?? '')
-      .filter(top => top !== ''),
-  )
-
-/**
- * `--dev-bind` arguments exposing the host root, one per top-level entry of
- * `/`, skipping any that holds an autofs mount.
- *
- * A single `--dev-bind / /` would be shorter, but bwrap binds the root
- * recursively and then remounts every submount to apply flags. An autofs
- * automount cannot be remounted: bwrap either fails with `ENODEV` or trips the
- * automounter and blocks in uninterruptible sleep. Binding each top-level
- * directory separately never touches the autofs.
- */
-export const rootBindArgs = (rootEntries: readonly string[], mountinfo: string): Array<string> => {
-  const excluded = autofsTopLevelDirs(mountinfo)
-  return rootEntries
-    .filter(entry => !excluded.has(entry))
-    .flatMap(entry => ['--dev-bind', `/${entry}`, `/${entry}`])
-}
-
-const hostRootBinds = Effect.fnUntraced(function* () {
-  const fs = yield* FileSystem.FileSystem
-  const mountinfo = yield* fs
-    .readFileString('/proc/self/mountinfo')
-    .pipe(Effect.orElseSucceed(() => ''))
-  const entries = yield* fs.readDirectory('/').pipe(Effect.orElseSucceed(() => [] as Array<string>))
-  return rootBindArgs(entries, mountinfo)
-})
-
-/**
  * `igloo-store-view` run the way a launch runs it: a namespace whose store
  * holds virtiofsd's closure and nothing else, with virtiofsd started from
  * inside it. Each way that can fail — no user namespaces, a helper that is not
@@ -432,19 +390,6 @@ export const run = Effect.fn('Preflight.run')(function* (bins: Binaries, host: H
   add('store view', yield* storeView(bins))
 
   add('landlock', yield* landlock(bins))
-
-  // Only `igloo fallback` runs bubblewrap, which is the one command meant to
-  // work when a VM will not start — so this is checked with the rest rather
-  // than discovered when it is needed. A setuid bubblewrap fails here: modern
-  // builds refuse to exec that way, and no build flag brings it back.
-  add(
-    'bubblewrap',
-    yield* starts(
-      bins.bwrap,
-      [...(yield* hostRootBinds()), '--', 'true'],
-      'Install a non-setuid bubblewrap and point IGLOO_BWRAP at it; unprivileged user namespaces must be enabled. Only `igloo fallback` needs it.',
-    ),
-  )
 
   add(
     'XDG_RUNTIME_DIR',

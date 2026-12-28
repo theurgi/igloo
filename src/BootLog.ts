@@ -128,20 +128,10 @@ export type LastLaunch =
   | { readonly kind: 'unfinished' }
   | { readonly kind: 'never' }
 
-/** What a trail has in it when `igloo fallback` opened it, which is no launch. */
-const FALLBACK = /"(?:event|name)":"sandbox"/
-
-/**
- * The newest launch recorded under `logsRoot`. Each `igloo fallback` session
- * has a record there too, and is passed over.
- */
+/** The newest launch recorded under `logsRoot`. */
 export const lastLaunch = Effect.fnUntraced(function* (logsRoot: string) {
   const fs = yield* FileSystem.FileSystem
   for (const id of (yield* listBoots(fs, logsRoot)).toReversed()) {
-    const trail = yield* fs
-      .readFileString(path.join(logsRoot, id, 'boot.jsonl'))
-      .pipe(Effect.orElseSucceed(() => ''))
-    if (FALLBACK.test(trail)) continue
     const summary = yield* fs
       .readFileString(path.join(logsRoot, id, 'boot.json'))
       .pipe(Effect.flatMap(Schema.decodeEffect(SummaryJson)), Effect.option)

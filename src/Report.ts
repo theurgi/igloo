@@ -167,8 +167,7 @@ const isNoMachines = (address: string): boolean =>
 /**
  * The fields igloo writes that identify, by file and by what each holds. A field
  * means one thing on every line of its file — the broker's, as `audit` in
- * `broker.ts` sets out — but not across files: in `boot.jsonl`, `scope` is a
- * systemd unit.
+ * `broker.ts` sets out — but not across files.
  */
 const fieldsOf: ReadonlyMap<string, ReadonlyMap<string, Kind>> = new Map([
   ['boot.jsonl', new Map([['credentials', 'credential']])],

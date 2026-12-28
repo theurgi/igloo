@@ -11,8 +11,6 @@ export interface Binaries {
    * it. The devshell points this at the flake's own.
    */
   readonly broker: string
-  /** Only the fallback sandbox uses this. */
-  readonly bwrap: string
   /**
    * `igloo-landlock`, which the broker and the published ports run under so
    * that they reach no TCP port but their own and none of the user's abstract
@@ -51,7 +49,6 @@ export interface Binaries {
 
 export const fromEnv = (env: Record<string, string | undefined>): Binaries => ({
   broker: env['IGLOO_BROKER'] ?? 'igloo-broker',
-  bwrap: env['IGLOO_BWRAP'] ?? 'bwrap',
   landlock: env['IGLOO_LANDLOCK'] ?? 'igloo-landlock',
   loginctl: env['IGLOO_LOGINCTL'] ?? 'loginctl',
   nix: env['IGLOO_NIX'] ?? 'nix',

@@ -258,7 +258,6 @@ any check failed, so a script can use it as a gate.
 | `virtiofsd`            | The virtio-fs daemon that serves the guest's shares starts.                 |
 | `store view`           | The helper that restricts a guest's Nix store to its own closure works.     |
 | `landlock`             | The helper evaluation and the broker run under can restrict itself.         |
-| `bubblewrap`           | `bwrap` can open a sandbox. Only `igloo fallback` needs it.                 |
 | `XDG_RUNTIME_DIR`      | It is set and writable. Each running VM keeps its sockets there.            |
 
 `doctor` is not run before every launch, because most checks cost a process and the facts change

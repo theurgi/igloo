@@ -25,6 +25,5 @@ These are not:
   wrote, once something on the host runs them.
 - A limit an invariant states, such as UDP from the broker or vsock from the forwards. A way past
   one that is not stated is in scope.
-- `igloo fallback`, which is weaker isolation by design.
 - A bug in KVM, QEMU, virtiofsd, OpenSSH, systemd, Nix or the kernel, which is for that project to
   fix. What a process exploiting one could then reach on the host is igloo's, and in scope.

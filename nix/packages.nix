@@ -167,7 +167,6 @@ let
         --set IGLOO_FLAKE ${self} \
         ${lib.optionalString (revision != null) "--set IGLOO_REVISION ${revision}"} \
         --set IGLOO_BROKER ${broker}/bin/igloo-broker \
-        --set IGLOO_BWRAP ${pkgs.bubblewrap}/bin/bwrap \
         --set IGLOO_LANDLOCK ${landlock}/bin/igloo-landlock \
         --set IGLOO_PROFILES ${profiles} \
         --set IGLOO_SITES ${sites} \

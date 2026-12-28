@@ -408,5 +408,3 @@ refusal as it happens. See [`igloo log`](getting-started.md#igloo-log).
   loads among it unless the server's `models` are listed, and some servers fetch for one, from this
   machine's network: see
   [what a model server can still reach](credentials.md#what-a-model-server-can-still-reach).
-- [`igloo fallback`](troubleshooting.md#igloo-fallback) runs on the host's own network, with none of
-  this applied.

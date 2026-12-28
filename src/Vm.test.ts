@@ -449,10 +449,6 @@ exec "$@"
   return {
     binaries: {
       broker,
-      // Unused by the launch path — only the fallback runs bubblewrap — and,
-      // like loginctl, pointed at nothing so that a caller reaching for it
-      // fails here rather than shelling out for real.
-      bwrap: '/nonexistent-bwrap',
       landlock,
       loginctl: '/nonexistent-loginctl',
       nix,

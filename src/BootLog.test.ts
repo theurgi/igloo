@@ -238,7 +238,7 @@ describe('BootLog phases and the summary', () => {
 })
 
 describe('BootLog.lastLaunch', () => {
-  it.effect('is the newest launch, passing over what `igloo fallback` recorded', () =>
+  it.effect('is the newest launch', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
       const logsRoot = yield* fs.makeTempDirectoryScoped()
@@ -247,10 +247,6 @@ describe('BootLog.lastLaunch', () => {
       const launch = yield* BootLog.open(logsRoot)
       yield* launch.phase('evaluate', Effect.void)
       yield* launch.finish(Exit.succeed(undefined))
-      yield* TestClock.adjust('1 minute')
-      const session = yield* BootLog.open(logsRoot)
-      yield* session.phase('sandbox', Effect.void)
-      yield* session.finish(Exit.succeed(undefined))
       assert.deepStrictEqual(yield* BootLog.lastLaunch(logsRoot), {
         at: 0,
         kind: 'ended',
