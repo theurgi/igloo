@@ -2896,6 +2896,16 @@ EOF
 				echo "=== the API's root"
 				guest 'timeout 30 curl -sS https://api.github.com/ 2>&1 | head -3'
 			} >"$out/artifacts/github-api.txt" 2>&1
+			# What the guest is told of those refusals, by its own command: what it
+			# sent, without the query, and the reason, and never the credential.
+			guest 'timeout 30 curl -sS "https://api.github.com/user/repos?igloo_verify=query" >/dev/null 2>&1; igloo-refused 2>&1' >"$out/artifacts/github-refused.txt" 2>&1
+			if grep -qE '^[0-9T:Z-]+  GET https://api\.github\.com/user/repos  GET /user/repos is not something this VM may do through api\.github\.com$' "$out/artifacts/github-refused.txt" &&
+				! grep -qE 'igloo_verify|IGLOO_VERIFY_BROKERED' "$out/artifacts/github-refused.txt"; then
+				verdict PASS guest-lists-request-refusal "igloo-refused in the guest lists a refused request by what the guest sent and the reason, with neither its query nor the credential"
+			else
+				verdict FAIL guest-lists-request-refusal "read artifacts/github-refused.txt"
+			fi
+
 			if grep -qx 'igloo-broker-holds-the-real-key' "$out/artifacts/github-api.txt"; then
 				verdict PASS github-api-placeholder "the guest's GH_TOKEN is the placeholder, which the broker replaces"
 			else
@@ -3797,6 +3807,29 @@ EOF
 				else
 					verdict FAIL tunnel-holds-server-name "a hello naming an unlisted host was carried, or not closed for its name — read artifacts/restricted.txt, then logs/up-restricted/broker.log"
 				fi
+
+				# What the guest is told of the tunnel's refusals, by its own command, the
+				# hello closed for its name among them.
+				guest 'igloo-refused 2>&1' >"$out/artifacts/guest-refused.txt" 2>&1
+				if grep -q '  CONNECT files\.pythonhosted\.org:443  files\.pythonhosted\.org is not a destination this VM may reach$' "$out/artifacts/guest-refused.txt" &&
+					grep -q '  CONNECT pypi\.org:443  the TLS ClientHello names another server than pypi\.org$' "$out/artifacts/guest-refused.txt"; then
+					verdict PASS guest-lists-tunnel-refusal "igloo-refused in the guest lists a refused tunnel, and one closed for the name in its TLS hello, each with its reason"
+				else
+					verdict FAIL guest-lists-tunnel-refusal "read artifacts/guest-refused.txt"
+				fi
+
+				# An interactive shell, refused between its first prompt and its second:
+				# the second says so, once, and the first says nothing of what came before.
+				# Its prompts go to stderr, and what the hook prints to stdout.
+				printf '%s >/dev/null\n' "$(connect_via_tunnel example.org:443 3)" |
+					guest 'bash -i 2>/dev/null' >"$out/artifacts/guest-prompt.txt" 2>&1
+				if grep -q '^igloo-refused: .*  CONNECT example\.org:443  example\.org is not a destination this VM may reach$' "$out/artifacts/guest-prompt.txt" &&
+					[ "$(grep -c '^igloo-refused: ' "$out/artifacts/guest-prompt.txt")" -eq 1 ]; then
+					verdict PASS guest-prompt-shows-refusal "an interactive shell's prompt says what was refused since the last one, and only that"
+				else
+					verdict FAIL guest-prompt-shows-refusal "read artifacts/guest-prompt.txt"
+				fi
+
 			else
 				verdict FAIL up-restricted "a VM with a list of sites did not come up — read steps/up-restricted.txt"
 			fi
