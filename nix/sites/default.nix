@@ -6,6 +6,8 @@
 #
 # A host added to one of these widens what every project naming the list
 # reaches, so a release that adds one says so in its notes.
+# `scripts/site-lists.ts` runs each list's tools through a proxy that records
+# the hosts they reach, and fails on one outside the list.
 {
   cargo = import ./cargo.nix;
   docker-hub = import ./docker-hub.nix;

@@ -131,6 +131,28 @@ match:
 A read that a set newly allows passes, since `read` sets allow by pattern. Read the new reads in the
 diff of the index all the same: the check can't tell whether a read is harmless.
 
+## The lists of sites
+
+Each list of sites in `nix/sites/` is checked against the tools it is for by
+`scripts/site-lists.ts`, which runs each list's tasks through a proxy that records every host they
+reach, and fails on a host outside the list, a port other than 443, a plain HTTP request, or a task
+that fails. CI runs it every day (`.github/workflows/site-lists.yml`), since the tools change
+without igloo changing, and on a change to the lists. In `nix develop`:
+
+```sh
+bun scripts/site-lists.ts            # every list
+bun scripts/site-lists.ts npm pypi   # some
+```
+
+Each task starts from an empty home, so nothing is cached, and a list with no tasks fails the run. A
+new list comes with tasks that reach every way its tool downloads. When a check fails on a host
+outside a list, read what the host is before adding it: a host where anyone can put a file, such as
+`storage.googleapis.com`, stays out, and the docs say what needs it.
+
+**A host added to one of igloo's lists is a release note, always.** Every project naming the list
+reaches the host after the upgrade, where a list the user wrote never changes under them. A host
+taken out is one too, since a tool that needed it is refused.
+
 ## The host check
 
 `scripts/host-verify.sh` is igloo's end-to-end check, and the only one that boots a VM. Run it in
@@ -272,10 +294,10 @@ a devshell entered after it. The tests stand fakes in for both, so `bun run chec
 - **Nix goes under `nix/`.** `flake.nix` wires the outputs, and what they are is defined in a file
   under `nix/`. A running VM's drift report hashes every file there, and a test fails on a Nix file
   anywhere else in the tree, since an edit to it would go unreported.
-- **`docs/` stays true.** A change to a command, a flag, a policy setting, a module option or a
-  broker profile changes the page that documents it. A flake reference to igloo in the README or
-  `docs/` names the release by its tag, `v` and `package.json`'s `version`, and a test fails on one
-  that names anything else, so a version bump changes them too.
+- **`docs/` stays true.** A change to a command, a flag, a policy setting, a module option, a broker
+  profile or a list of sites changes the page that documents it. A flake reference to igloo in the
+  README or `docs/` names the release by its tag, `v` and `package.json`'s `version`, and a test
+  fails on one that names anything else, so a version bump changes them too.
 - **Nothing host-identifying.** No real user names, host names, home directories, addresses or email
   addresses in code, tests, docs or commit messages. Use placeholders such as `alice`, `/home/you`
   and `example.com`.
