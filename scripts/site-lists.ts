@@ -12,6 +12,8 @@
 // their way. Each task runs in an empty directory that is its home too, so
 // nothing cached is used. Where the environment names an `HTTPS_PROXY`, as
 // in an igloo guest, the proxy sends each connection through it.
+// Where it names a `GITHUB_TOKEN`, the task that reaches GitHub's API is
+// given it, since the API limits anonymous requests by address.
 
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
@@ -30,16 +32,23 @@ interface Task {
   readonly through?: readonly string[]
   /** A bash script, run in the task's directory. */
   readonly script: string
+  /**
+   * Whether the task is given `GITHUB_TOKEN`, where this script is: GitHub's
+   * API limits anonymous requests by address, which a CI runner shares.
+   */
+  readonly githubToken?: boolean
 }
 
 /**
  * nix in the task's own directory: a store of its own, so every path is
  * fetched, and a configuration of its own, so the machine's caches and
- * tokens are not used.
+ * tokens are not used. A task given `GITHUB_TOKEN` has nix send it to
+ * GitHub.
  */
 const nixSetup = [
   'mkdir -p etc',
   'printf "experimental-features = nix-command flakes\\n" >etc/nix.conf',
+  'if [ -n "${GITHUB_TOKEN:-}" ]; then printf "access-tokens = github.com=%s\\n" "$GITHUB_TOKEN" >>etc/nix.conf; fi',
   'export NIX_CONF_DIR="$PWD/etc" NIX_REMOTE="local?root=$PWD/root"',
 ].join(' && ')
 
@@ -84,6 +93,7 @@ const tasks: Readonly<Record<string, readonly Task[]>> = {
     },
     {
       does: 'nix fetches a flake from GitHub',
+      githubToken: true,
       script: `${nixSetup} && nix flake prefetch github:numtide/flake-utils`,
       through: ['nix'],
       tools: ['nix'],
@@ -307,20 +317,29 @@ const run = (task: Task, dir: string): Promise<number> => {
     PATH: bins.join(':'),
     TMPDIR: path.join(dir, 'tmp'),
     XDG_CACHE_HOME: path.join(dir, '.cache'),
+    XDG_RUNTIME_DIR: path.join(dir, 'run'),
     ...proxied,
     ALL_PROXY: proxyUrl,
     NODE_USE_ENV_PROXY: '1',
   }
-  for (const name of ['SSL_CERT_FILE', 'NIX_SSL_CERT_FILE', 'TERM']) {
+  for (const name of [
+    'SSL_CERT_FILE',
+    'NIX_SSL_CERT_FILE',
+    'TERM',
+    ...(task.githubToken === true ? ['GITHUB_TOKEN'] : []),
+  ]) {
     const value = process.env[name]
     if (value !== undefined) env[name] = value
   }
-  const child = Bun.spawn(['bash', '-euo', 'pipefail', '-c', `mkdir -p tmp && ${task.script}`], {
-    cwd: dir,
-    env,
-    stderr: 'inherit',
-    stdout: 'inherit',
-  })
+  const child = Bun.spawn(
+    ['bash', '-euo', 'pipefail', '-c', `mkdir -p tmp && mkdir -m 700 run && ${task.script}`],
+    {
+      cwd: dir,
+      env,
+      stderr: 'inherit',
+      stdout: 'inherit',
+    },
+  )
   return child.exited
 }
 
@@ -334,7 +353,12 @@ for (const name of named.length > 0 ? named : Object.keys(tasks)) {
     process.stdout.write(`\n== @${name}: ${task.does}\n`)
     const status = await run(task, dir)
     if (keep) process.stdout.write(`kept ${dir}\n`)
-    else rmSync(dir, { force: true, recursive: true })
+    else {
+      // Go's module cache and a nix store are read-only, which keeps their
+      // owner from deleting them too.
+      spawnSync('chmod', ['-R', 'u+w', dir])
+      rmSync(dir, { force: true, recursive: true })
+    }
     const problems = [
       ...(status === 0 ? [] : [`the task exited ${status}`]),
       ...[...reached]

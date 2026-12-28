@@ -30,5 +30,9 @@ jobs:
           github_access_token: ${{ secrets.GITHUB_TOKEN }}
       - name: Install dependencies
         run: nix develop --command bun install --frozen-lockfile
+      # The job's token, read-only, for the task that reaches GitHub's API,
+      # which limits anonymous requests by address.
       - name: Check the lists
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: nix develop --command bun scripts/site-lists.ts
