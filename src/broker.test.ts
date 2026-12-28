@@ -2982,6 +2982,7 @@ const fronted = async (
   dir: string,
   hosts: Broker.TunnelScope,
   helloDeadlineMs?: number,
+  refusals?: Broker.Refusals,
 ): Promise<{
   readonly reached: () => number
   readonly stop: () => void
@@ -3007,6 +3008,8 @@ const fronted = async (
     () => Promise.resolve({ addresses: ['127.0.0.1'], port: destination.port }),
     undefined,
     helloDeadlineMs,
+    undefined,
+    refusals,
   )
   return {
     reached: () => reached,
@@ -3850,6 +3853,251 @@ describe('Broker.serveRequests, on how a refusal is written', () => {
           )
           assert.strictEqual(response.headers.get('x-should-retry'), 'false', path)
           assert.strictEqual(await response.text(), `broker: ${reason}\n`, path)
+        }
+      }),
+    ))
+})
+
+describe('Broker.guestText', () => {
+  it('leaves printable ASCII as it is', () => {
+    assert.strictEqual(
+      Broker.guestText('GET /you/api ~!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}'),
+      'GET /you/api ~!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}',
+    )
+  })
+
+  it('writes every other code point as an escape, so no escape sequence reaches a terminal', () => {
+    assert.strictEqual(
+      Broker.guestText(
+        'evil\u001b]52;c;aGk=\u0007.example\u001b[2J\u009b1m\u202e\r\n\u00e9\u{1f600}',
+      ),
+      'evil\\u{001b}]52;c;aGk=\\u{0007}.example\\u{001b}[2J\\u{009b}1m\\u{202e}\\u{000d}\\u{000a}\\u{00e9}\\u{1f600}',
+    )
+  })
+
+  it('cuts what is longer than a line should be', () => {
+    assert.strictEqual(Broker.guestText('a'.repeat(1000)), `${'a'.repeat(400)}...`)
+  })
+})
+
+describe('Broker.recentRefusals', () => {
+  /** A clock a second on each time it is read. */
+  const ticking = (): (() => Date) => {
+    let at = Date.parse('2026-12-28T10:00:00Z')
+    return () => new Date((at += 1000))
+  }
+
+  it('answers the refusals it holds, oldest first, and after a token only those since', () => {
+    const refusals = Broker.recentRefusals(3, ticking())
+    const before = refusals.since(undefined)
+    assert.deepStrictEqual(before.lines, [])
+    refusals.add('CONNECT evil.example:443', 'evil.example is not a destination this VM may reach')
+    refusals.add('GET /local/nothing/v1/models', 'not an endpoint this broker serves')
+    const first = refusals.since(before.latest)
+    assert.deepStrictEqual(first.lines, [
+      '2026-12-28T10:00:02Z  CONNECT evil.example:443  evil.example is not a destination this VM may reach',
+      '2026-12-28T10:00:03Z  GET /local/nothing/v1/models  not an endpoint this broker serves',
+    ])
+    assert.deepStrictEqual(refusals.since(first.latest).lines, [])
+
+    // The oldest go first, past the number held.
+    refusals.add('CONNECT a.example:443', 'three')
+    refusals.add('CONNECT b.example:443', 'four')
+    const reasons = (lines: readonly string[]) => lines.map(line => line.split('  ')[2])
+    assert.deepStrictEqual(reasons(refusals.since(undefined).lines), [
+      'not an endpoint this broker serves',
+      'three',
+      'four',
+    ])
+    assert.deepStrictEqual(reasons(refusals.since(first.latest).lines), ['three', 'four'])
+  })
+
+  it('answers all it holds after a token from another broker, or one it cannot read', () => {
+    const refusals = Broker.recentRefusals(3, ticking())
+    refusals.add('CONNECT evil.example:443', 'refused')
+    const [start] = refusals.since(undefined).latest.split('.')
+    for (const token of ['1.0', `${start ?? ''}.x`, start ?? '', 'nonsense', '']) {
+      assert.lengthOf(refusals.since(token).lines, 1, token)
+    }
+    assert.lengthOf(refusals.since(`${start ?? ''}.1`).lines, 0)
+  })
+
+  it('holds what the guest sent as text a terminal prints and does not act on', () => {
+    const refusals = Broker.recentRefusals(3, ticking())
+    refusals.add('POST /mcp\u001b[2J', 'the tool \u001b]0;owned\u0007 is not one this VM may call')
+    const [line] = refusals.since(undefined).lines
+    assert.strictEqual(
+      line,
+      '2026-12-28T10:00:02Z  POST /mcp\\u{001b}[2J  the tool \\u{001b}]0;owned\\u{0007} is not one this VM may call',
+    )
+  })
+})
+
+describe('Broker.serveRequests, on the refusals it answers the guest with', () => {
+  const answering = (): Promise<Response> => Promise.resolve(new Response('ok'))
+  const refusedAt = `${base}${Broker.refusedPath}`
+  /** A line the guest reads, without its time. */
+  const withoutTime = (line: string): string => {
+    assert.match(line, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ {2}/)
+    return line.slice('2026-12-28T10:00:00Z  '.length)
+  }
+
+  it('answers each refusal with what the guest sent and the reason it was told, and nothing else', () =>
+    auditing(() =>
+      withSocketDir(async dir => {
+        const refusals = Broker.recentRefusals()
+        const ids = Broker.requestIds()
+        const plain = Broker.serveRequests(
+          join(dir, 'http.sock'),
+          grants,
+          held,
+          answering,
+          ids,
+          refusals,
+        )
+        const named = Broker.serveTls(
+          join(dir, 'tls.sock'),
+          grants,
+          held,
+          tlsIdentity(dir),
+          [],
+          answering,
+          ids,
+          refusals,
+        )
+        const tunnel = await fronted(dir, ['pypi.org'], undefined, refusals)
+        try {
+          // What the guest was answered with, as `<what it sent>  <reason>`.
+          const told: string[] = []
+          const text = (body: string): string => body.replace(/^broker: /, '').replace(/\n$/, '')
+
+          const destination = await session(tunnel.socketPath, 'evil.example', new Uint8Array())
+          told.push(
+            `CONNECT evil.example:443  ${text(destination.received.split('\r\n\r\n')[1] ?? '')}`,
+          )
+
+          // A tunnel closed for its hello is answered with nothing; its
+          // reason is about the hello the guest sent.
+          const hello = await session(tunnel.socketPath, 'pypi.org', helloFor('evil.example'))
+          assert.isTrue(hello.closed)
+          assert.notInclude(hello.received, 'broker:')
+          told.push('CONNECT pypi.org:443  the TLS ClientHello names another server than pypi.org')
+
+          const api = await named.fetch(
+            new Request('https://api.github.com/user/repos?per_page=100'),
+          )
+          const written: unknown = await api.json()
+          const said =
+            typeof written === 'object' && written !== null && 'message' in written
+              ? String(written.message)
+              : ''
+          told.push(`GET https://api.github.com/user/repos  ${text(said)}`)
+
+          const push = await named.fetch(
+            new Request(`https://github.com/you/api/info/refs?service=git-receive-pack`),
+          )
+          told.push(`GET https://github.com/you/api/info/refs  ${text(await push.text())}`)
+
+          const modelServer = await plain.fetch(new Request(`${base}/local/nothing/v1/models`))
+          told.push(`GET /local/nothing/v1/models  ${text(await modelServer.text())}`)
+
+          const answered = await plain.fetch(new Request(refusedAt))
+          const body = await answered.text()
+          assert.deepStrictEqual(body.trimEnd().split('\n').map(withoutTime), told)
+          for (const unsent of ['GITHUB_TOKEN', 'ghp-test', 'per_page', 'service=']) {
+            assert.notInclude(body, unsent)
+          }
+        } finally {
+          tunnel.stop()
+          await named.stop(true)
+          await plain.stop(true)
+        }
+      }),
+    ))
+
+  it('records the path of a request that sent no Host, as HTTP/1.0 may', () =>
+    auditing(() =>
+      withSocketDir(async dir => {
+        const refusals = Broker.recentRefusals()
+        const socketPath = join(dir, 'http.sock')
+        const plain = Broker.serveRequests(socketPath, grants, held, answering, undefined, refusals)
+        try {
+          const { received, socket } = await dial(socketPath)
+          socket.write('GET /local/nothing/v1/models HTTP/1.0\r\n\r\n')
+          for (let attempt = 0; attempt < 40 && !received().includes('broker: '); attempt++) {
+            await Bun.sleep(25)
+          }
+          socket.end()
+          assert.include(received(), 'broker: no model server named nothing')
+          const answered = await plain.fetch(new Request(refusedAt))
+          assert.deepStrictEqual((await answered.text()).trimEnd().split('\n').map(withoutTime), [
+            'GET /local/nothing/v1/models  no model server named nothing is brokered for this VM',
+          ])
+        } finally {
+          await plain.stop(true)
+        }
+      }),
+    ))
+
+  it('is the plain listener’s, read with GET, and neither numbered nor logged', () =>
+    auditing(audited =>
+      withSocketDir(async dir => {
+        const refusals = Broker.recentRefusals()
+        const ids = Broker.requestIds()
+        const plain = Broker.serveRequests(
+          join(dir, 'http.sock'),
+          grants,
+          held,
+          answering,
+          ids,
+          refusals,
+        )
+        const named = Broker.serveTls(
+          join(dir, 'tls.sock'),
+          grants,
+          held,
+          tlsIdentity(dir),
+          [],
+          answering,
+          ids,
+          refusals,
+        )
+        try {
+          const empty = await plain.fetch(new Request(refusedAt))
+          assert.strictEqual(empty.status, 200)
+          assert.strictEqual(empty.headers.get('content-type'), 'text/plain; charset=us-ascii')
+          assert.strictEqual(await empty.text(), '')
+          const token = empty.headers.get('igloo-refused-latest') ?? ''
+          assert.match(token, /^\d+\.0$/)
+
+          const posted = await plain.fetch(new Request(refusedAt, { method: 'POST' }))
+          assert.strictEqual(posted.status, 405)
+          assert.lengthOf(audited, 0)
+
+          // On the TLS listener the path is a granted host's, decided as one.
+          const there = await named.fetch(new Request(`https://github.com${Broker.refusedPath}`))
+          assert.notStrictEqual(there.status, 200)
+          await plain.fetch(new Request(`${base}/local/nothing/v1/models`))
+
+          const since = await plain.fetch(new Request(`${refusedAt}?after=${token}`))
+          assert.deepStrictEqual(
+            (await since.text())
+              .trimEnd()
+              .split('\n')
+              .map(withoutTime)
+              .map(line => line.split('  ')[0]),
+            [`GET https://github.com${Broker.refusedPath}`, 'GET /local/nothing/v1/models'],
+          )
+          assert.strictEqual(since.headers.get('igloo-refused-latest'), token.replace(/\.0$/, '.2'))
+          assert.deepStrictEqual(
+            audited.map(event =>
+              typeof event === 'object' && event !== null && 'id' in event ? event.id : undefined,
+            ),
+            [1, 2],
+          )
+        } finally {
+          await named.stop(true)
+          await plain.stop(true)
         }
       }),
     ))
@@ -4980,6 +5228,35 @@ describe('Broker, run as a program', () => {
         assert.strictEqual((await knock(proxy)).answer, 'held')
       } finally {
         second.kill()
+      }
+    }))
+
+  it('answers the guest, on its plain listener, with what its tunnel refused', () =>
+    withSocketDir(async dir => {
+      const socket = join(dir, 'http.sock')
+      const proxy = join(dir, 'proxy.sock')
+      const broker = start(dir, [socket, '--proxy', proxy, '--tunnel', '["pypi.org"]'])
+      try {
+        for (
+          let attempt = 0;
+          attempt < 100 && !(existsSync(socket) && existsSync(proxy));
+          attempt++
+        ) {
+          await Bun.sleep(50)
+        }
+        const { received, socket: connection } = await dial(proxy)
+        connection.write('CONNECT evil.example:443 HTTP/1.1\r\n\r\n')
+        for (let attempt = 0; attempt < 40 && received() === ''; attempt++) await Bun.sleep(25)
+        connection.end()
+        assert.match(received(), /^HTTP\/1\.1 403 /)
+
+        const answered = await fetch(`http://broker${Broker.refusedPath}`, { unix: socket })
+        assert.match(
+          await answered.text(),
+          /^\S+ {2}CONNECT evil\.example:443 {2}evil\.example is not a destination this VM may reach\n$/,
+        )
+      } finally {
+        broker.kill()
       }
     }))
 
