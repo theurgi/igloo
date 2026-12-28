@@ -965,6 +965,41 @@ the reason names it; `response` with the status, bytes and time taken; `error` w
 could not be reached or refused the credential; and `tunnel-open`, `tunnel-close` and `tunnel-deny`
 for each tunnel, with the destination it asked for. It never contains a credential's value.
 
+### What was refused, from inside the guest
+
+Most clients do not show the broker's reason: an SDK reports a failed connection, and an agent
+retries or works around a refusal it was not told of. In the guest, `igloo-refused` lists what the
+broker refused most recently, up to the last 32, oldest first, and why:
+
+```
+$ igloo-refused
+2026-01-12T09:15:07Z  CONNECT example.com:443  example.com is not a destination this VM may reach
+2026-01-12T09:16:40Z  GET https://api.github.com/user/repos  GET /user/repos is not something this VM may do through api.github.com
+```
+
+Each line is the time, in UTC, what the guest sent, and the reason the broker answered it with: for
+a request its method and URL, without the query, and for a tunnel its destination. It says nothing
+of the policy beyond what the guest ran into: not the credential, the profile, the rule or the other
+destinations. A tunnel the broker closed because its TLS hello named another server than the one it
+asked for is listed with that reason, which its client is never sent. The broker holds the list in
+memory, so a restarted broker starts with none, and any process in the guest can read it. Whatever
+the guest sent is shown as printable ASCII, every other character written as `\u{…}`, so a name
+holding a terminal's escape sequence cannot drive it.
+
+An interactive shell's prompt says, once, what was refused since the previous prompt:
+
+```
+igloo-refused: 2026-01-12T09:15:07Z  CONNECT example.com:443  example.com is not a destination this VM may reach
+```
+
+An agent's shell tool draws no prompt, so an agent learns of `igloo-refused` by being told. igloo
+writes no agent's files: add a line to the project's `AGENTS.md` or `CLAUDE.md`, or to a
+[template](configuration.md#templates) so that every new project starts with it:
+
+```md
+If a network request fails, run `igloo-refused` to see whether igloo's broker refused it and why.
+```
+
 ## Logins inside the guest
 
 An agent logged in with its own account from inside the guest — a subscription login, an OAuth token

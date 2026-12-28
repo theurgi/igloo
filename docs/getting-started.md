@@ -254,6 +254,10 @@ another. Times are in this machine's time zone. The guest chose much of what the
 the names it asked for, so `igloo log` leaves out control characters, which reading the file with
 `cat` or `tail` does not.
 
+Inside the guest, `igloo-refused` lists what the broker refused most recently and why, and an
+interactive shell's prompt says when something new was:
+[what was refused, from inside the guest](credentials.md#what-was-refused-from-inside-the-guest).
+
 ### `igloo fallback`
 
 Open a sandbox on the host with the same `/workspace` and `/root`, for when the VM will not boot.
