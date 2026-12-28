@@ -30,8 +30,12 @@ checked there, and a claim here that the code does not bear out is a bug in one 
   to. What a profile grant allows is data it is sent, never code it runs: its code is for protocols,
   git's smart HTTP, GraphQL and MCP, for what a repository is, and for holding a model server to the
   models its grant lists. With an upstream proxy in the policy, every connection it makes but a
-  model server's goes through that proxy. It is packaged from that one file and Bun, and imports
-  nothing: not Effect, and nothing else in `src/`.
+  model server's goes through that proxy. Its own socket also answers the guest, at
+  `/igloo/refused`, with its most recent refusals, held in memory: each is only what the guest sent
+  and the reason it was refused (`Refusals`). The guest core's `igloo-refused`
+  (`nix/igloo-refused.sh`) prints them, and an interactive shell's prompt
+  (`nix/igloo-refused-prompt.sh`) those since the last. It is packaged from that one file and Bun,
+  and imports nothing: not Effect, and nothing else in `src/`.
 - **`igloo-landlock`** (`src/landlock.c`). Runs a command under a Landlock ruleset: TCP connections
   only to the ports named, TCP binds only on the ports named, no abstract Unix socket, and, given
   paths, reads and writes only beneath them; and under a seccomp filter that refuses the sockets
