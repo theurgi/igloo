@@ -54,6 +54,11 @@
  *
  * A credential value is never logged, never written, and never placed in an
  * error. Names are, because a name is what an operator needs to see.
+ *
+ * The guest can ask what was refused, and why: the plain listener answers
+ * `refusedPath` with the most recent refusals, each only what the guest sent
+ * and the reason it was refused (`Refusals`), so that an agent whose client
+ * reported no more than a failed connection can learn the rest.
  */
 
 import { Buffer, isUtf8 } from 'node:buffer'
@@ -3511,6 +3516,118 @@ const audit = (event: Readonly<Record<string, Fact>>): void => {
   console.log(JSON.stringify({ t: new Date().toISOString(), ...event }))
 }
 
+/** Where the plain listener answers with the refusals held, on the guest's `127.0.0.1:3128`. */
+export const refusedPath = '/igloo/refused'
+
+/** How many refusals are held: the most recent, the oldest dropped first. */
+export const refusalsHeld = 32
+
+/** The longest a refusal's request or reason is held, in code points, before it is cut. */
+const refusalTextLimit = 400
+
+/**
+ * Text the guest's own command prints at a terminal, so printable ASCII alone:
+ * cut to `refusalTextLimit`, with every other code point written as `\u{…}`.
+ * What the guest sent can hold anything, an escape sequence among it.
+ */
+export const guestText = (text: string): string => {
+  const points = Array.from(text)
+  const escaped = points
+    .slice(0, refusalTextLimit)
+    .map(point =>
+      /^[\x20-\x7e]$/.test(point)
+        ? point
+        : `\\u{${(point.codePointAt(0) ?? 0).toString(16).padStart(4, '0')}}`,
+    )
+    .join('')
+  return points.length > refusalTextLimit ? `${escaped}...` : escaped
+}
+
+/**
+ * The broker's most recent refusals, which the guest reads at `refusedPath`.
+ *
+ * Each is what the guest sent and the reason it was refused, and nothing else,
+ * so the guest learns nothing of its policy past what it has run into. A
+ * request is its method and its path, with the host it was addressed to on the
+ * TLS listener, and without its query, headers or body; a tunnel is its
+ * `CONNECT` target. The
+ * reason is the one the guest was answered with, but for a tunnel closed for
+ * its TLS hello, which is answered with nothing.
+ *
+ * Read after a token, `<start>.<count>`, only the refusals since it are
+ * answered: the start tells this broker from one that ran before it, whose
+ * count began again.
+ */
+export interface Refusals {
+  readonly add: (asked: string, reason: string) => void
+  readonly since: (after: string | undefined) => {
+    readonly latest: string
+    readonly lines: readonly string[]
+  }
+}
+
+export const recentRefusals = (
+  limit = refusalsHeld,
+  now: () => Date = () => new Date(),
+): Refusals => {
+  const start = String(now().getTime())
+  const held: Array<{ readonly count: number; readonly line: string }> = []
+  let count = 0
+  return {
+    add(asked, reason) {
+      count++
+      const at = `${now().toISOString().slice(0, 19)}Z`
+      held.push({ count, line: `${at}  ${guestText(asked)}  ${guestText(reason)}` })
+      if (held.length > limit) held.shift()
+    },
+    since(after) {
+      const [from, seen] = after?.split('.') ?? []
+      const past = from === start && seen !== undefined && /^\d+$/.test(seen) ? Number(seen) : 0
+      return {
+        latest: `${start}.${String(count)}`,
+        lines: held.filter(entry => entry.count > past).map(entry => entry.line),
+      }
+    },
+  }
+}
+
+/**
+ * The refusals held, one to a line, oldest first: all of them, or with
+ * `?after=<token>` those since it. The header `igloo-refused-latest` is the
+ * token to read after next time.
+ */
+const refusalsAnswer = (request: Request, refusals: Refusals): Response => {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return refusal(405, `${refusedPath} is read with GET`)
+  }
+  const after = new URL(request.url, 'http://broker.invalid').searchParams.get('after')
+  const { latest, lines } = refusals.since(after ?? undefined)
+  return new Response(lines.map(line => `${line}\n`).join(''), {
+    headers: { 'Content-Type': 'text/plain; charset=us-ascii', 'igloo-refused-latest': latest },
+    status: 200,
+  })
+}
+
+/**
+ * What a request asked for, as a refusal records it: its method, and the URL
+ * without its query, by the host it was addressed to on the TLS listener and
+ * by its path alone on the plain one.
+ */
+const askedBy = (request: Request, addressed: boolean): string => {
+  // Against a base, as `decideAt` parses it, since a request that sent no
+  // `Host` is reported as its bare path.
+  try {
+    const url = new URL(request.url, 'http://broker.invalid')
+    return `${request.method} ${addressed ? `https://${url.host}` : ''}${url.pathname}`
+  } catch {
+    return request.method
+  }
+}
+
+/** What a tunnel asked for, as a refusal records it: its `CONNECT` target, once one was read. */
+const tunnelAsked = (target: string): string =>
+  target === '-' ? 'a connection to the tunnel' : `CONNECT ${target}`
+
 /**
  * An answer of the broker's own, `broker: <message>`: as text, which git prints
  * as `remote: broker: …`, or with `json` as `{"message":"broker: <message>"}`,
@@ -3575,9 +3692,11 @@ const handle = async (
   credentials: ReadonlyMap<string, string>,
   id: number,
   send: Upstream,
+  noteRefusal: (reason: string) => void,
 ): Promise<Response> => {
   const decision = decideFor(request)
   if (decision._tag === 'Deny') {
+    noteRefusal(decision.reason)
     audit({
       ...decision.asked,
       event: 'deny',
@@ -3615,6 +3734,7 @@ const handle = async (
           : { ...graphqlQuery(text, withheld), status: 403 }
     if ('reason' in query) {
       audit({ event: 'deny', host: decision.host, id, reason: query.reason, status: query.status })
+      noteRefusal(query.reason)
       return refusal(query.status, query.reason, json)
     }
     written = query.body
@@ -3651,6 +3771,7 @@ const handle = async (
         server: decision.server,
         status: call.status,
       })
+      noteRefusal(call.reason)
       return refusal(call.status, call.reason, json)
     }
     held = whole
@@ -3681,6 +3802,7 @@ const handle = async (
         reason: verdict.reason,
         status: verdict.status,
       })
+      noteRefusal(verdict.reason)
       return refusal(verdict.status, verdict.reason, json)
     }
     if ('code' in verdict) {
@@ -3693,6 +3815,7 @@ const handle = async (
         reason: verdict.reason,
         status: 200,
       })
+      noteRefusal(verdict.reason)
       return mcpRefusal(verdict.id, verdict.code, verdict.reason)
     }
     held = whole
@@ -4649,6 +4772,7 @@ export const serveTunnel = (
   answered?: { readonly names: readonly string[]; readonly socket: string },
   helloDeadlineMs = tunnelHelloTimeoutMs,
   via?: ProxyRoute,
+  refusals: Refusals = recentRefusals(),
 ): import('bun').UnixSocketListener<TunnelState> => {
   let opened = 0
   // Learned rather than configured: which families a host can actually use
@@ -4681,6 +4805,7 @@ export const serveTunnel = (
       status,
       ...(client.data.target === '-' ? {} : { target: client.data.target }),
     })
+    refusals.add(tunnelAsked(client.data.target), reason)
     client.write(
       `HTTP/1.1 ${String(status)} ${tunnelReasonPhrase[status] ?? 'Forbidden'}\r\n` +
         `Content-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nbroker: ${reason}\n`,
@@ -4697,6 +4822,7 @@ export const serveTunnel = (
   const closeHello = (client: import('bun').Socket<TunnelState>, reason: string): void => {
     if (client.data.hello?.timer !== undefined) clearTimeout(client.data.hello.timer)
     audit({ event: 'tunnel-deny', id: client.data.id, reason, target: client.data.target })
+    refusals.add(tunnelAsked(client.data.target), reason)
     client.data.phase = 'done'
     client.data.upstreamSocket?.end()
     client.end()
@@ -5018,6 +5144,10 @@ export interface TlsIdentity {
  *
  * `send` is a parameter so that serving can be asserted without a provider to
  * send to.
+ *
+ * It also answers `refusedPath` with the refusals `refusals` holds, from every
+ * listener given it, without numbering or logging the request: the guest's
+ * prompt reads it each time it is drawn.
  */
 export const serveRequests = (
   socketPath: string,
@@ -5025,12 +5155,15 @@ export const serveRequests = (
   credentials: ReadonlyMap<string, string>,
   send: Upstream = fetch,
   ids: () => number = requestIds(),
+  refusals: Refusals = recentRefusals(),
 ): import('bun').Server<undefined> =>
   listen(socketPath, request => decide(grants, request.method, request.url), {
     credentials,
     grants,
     ids,
+    refusals,
     send,
+    servesRefusals: true,
   })
 
 /**
@@ -5051,12 +5184,15 @@ export const serveTls = (
   reach: TunnelScope,
   send: Upstream = fetch,
   ids: () => number = requestIds(),
+  refusals: Refusals = recentRefusals(),
 ): import('bun').Server<undefined> =>
   listen(socketPath, request => decideAddressed(grants, request.method, request.url, reach), {
     credentials,
     grants,
     ids,
+    refusals,
     send,
+    servesRefusals: false,
     tls,
   })
 
@@ -5067,19 +5203,31 @@ const listen = (
     readonly credentials: ReadonlyMap<string, string>
     readonly grants: readonly Grant[]
     readonly ids: () => number
+    readonly refusals: Refusals
     readonly send: Upstream
+    /** The plain listener's alone: on the TLS one, the path is a granted host's. */
+    readonly servesRefusals: boolean
     readonly tls?: TlsIdentity
   },
 ): import('bun').Server<undefined> => {
-  const { credentials, grants, ids, send, tls } = options
+  const { credentials, grants, ids, refusals, send, servesRefusals, tls } = options
   clearStaleSocket(socketPath)
 
   // @ts-expect-error Bun's types declare `idleTimeout` only for a TCP listener.
   // It applies to a unix socket as well, which the tests of this function assert.
   return Bun.serve({
     fetch(request) {
+      if (
+        servesRefusals &&
+        new URL(request.url, 'http://broker.invalid').pathname === refusedPath
+      ) {
+        return refusalsAnswer(request, refusals)
+      }
       const id = ids()
-      return handle(request, grants, decideFor, credentials, id, send).catch(error => {
+      const refused = (reason: string): void => {
+        refusals.add(askedBy(request, tls !== undefined), reason)
+      }
+      return handle(request, grants, decideFor, credentials, id, send, refused).catch(error => {
         audit({ event: 'error', id, reason: String(error) })
         return refusal(500, 'the request could not be completed')
       })
@@ -5240,7 +5388,9 @@ const main = (): void => {
   const send = bridge === undefined || bridgePath === undefined ? fetch : throughBridge(bridgePath)
 
   const ids = requestIds()
-  const server = serveRequests(socketPath, grants, credentials, send, ids)
+  // One for every listener, which the plain one answers the guest with.
+  const refusals = recentRefusals()
+  const server = serveRequests(socketPath, grants, credentials, send, ids, refusals)
 
   // Before the tunnel, which hands it connections.
   const answered =
@@ -5248,7 +5398,16 @@ const main = (): void => {
       ? undefined
       : {
           names: tlsNames(grants),
-          server: serveTls(tlsPath, grants, credentials, { cert, key }, tunnelHosts, send, ids),
+          server: serveTls(
+            tlsPath,
+            grants,
+            credentials,
+            { cert, key },
+            tunnelHosts,
+            send,
+            ids,
+            refusals,
+          ),
           socket: tlsPath,
         }
   if (answered !== undefined) {
@@ -5256,7 +5415,15 @@ const main = (): void => {
   }
 
   if (proxyPath !== undefined && proxyPath !== '') {
-    serveTunnel(proxyPath, tunnelHosts, publicDestinations, answered, tunnelHelloTimeoutMs, via)
+    serveTunnel(
+      proxyPath,
+      tunnelHosts,
+      publicDestinations,
+      answered,
+      tunnelHelloTimeoutMs,
+      via,
+      refusals,
+    )
     audit({ destinations: tunnelHosts, event: 'tunnel-listening', socket: proxyPath })
   }
 
