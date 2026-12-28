@@ -1,6 +1,14 @@
 import { assert, describe, it, vi } from '@effect/vitest'
 import { Result } from 'effect'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { connect, createServer } from 'node:net'
 import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,6 +16,7 @@ import { connect as connectTls } from 'node:tls'
 
 import * as Broker from './broker.ts'
 import * as Profiles from './Profiles.ts'
+import * as Vm from './Vm.ts'
 
 /**
  * The profiles igloo ships, read as the CLI reads them, from the JSON the
@@ -4101,6 +4110,215 @@ describe('Broker.serveRequests, on the refusals it answers the guest with', () =
         }
       }),
     ))
+})
+
+describe('the guest’s igloo-refused and its prompt, against the broker', () => {
+  const command = new URL('../nix/igloo-refused.sh', import.meta.url).pathname
+  const prompt = new URL('../nix/igloo-refused-prompt.sh', import.meta.url).pathname
+
+  /**
+   * The tether's part: TCP on loopback, relayed to the broker's socket. Every
+   * connection gets one of its own to the socket.
+   */
+  const relayTo = (
+    socketPath: string,
+  ): Bun.TCPSocketListener<{ upstream?: Bun.Socket; early: Uint8Array[] }> =>
+    Bun.listen<{ upstream?: Bun.Socket; early: Uint8Array[] }>({
+      hostname: '127.0.0.1',
+      port: 0,
+      socket: {
+        close(client) {
+          client.data.upstream?.end()
+        },
+        data(client, chunk) {
+          if (client.data.upstream === undefined) client.data.early.push(chunk)
+          else client.data.upstream.write(chunk)
+        },
+        open(client) {
+          client.data = { early: [] }
+          void Bun.connect({
+            socket: {
+              close() {
+                client.end()
+              },
+              data(_upstream, chunk) {
+                client.write(chunk)
+              },
+              open(upstream) {
+                client.data.upstream = upstream
+                for (const chunk of client.data.early) upstream.write(chunk)
+              },
+            },
+            unix: socketPath,
+          })
+        },
+      },
+    })
+
+  /**
+   * A directory holding `igloo-refused` as the guest's package builds it,
+   * reaching `port` where the guest's reaches the broker's.
+   */
+  const installed = (dir: string, port: number): string => {
+    const bin = join(dir, 'bin')
+    mkdirSync(bin)
+    const script = readFileSync(command, 'utf8')
+    const file = join(bin, 'igloo-refused')
+    writeFileSync(
+      file,
+      `#!/usr/bin/env bash\nset -o errexit -o nounset -o pipefail\n${script.replace(/^port=\d+$/m, `port=${String(port)}`)}`,
+    )
+    chmodSync(file, 0o755)
+    return bin
+  }
+
+  /** Run `script` in bash with `bin` first on its path. */
+  const run = async (
+    bin: string,
+    script: string,
+  ): Promise<{ readonly code: number; readonly stderr: string; readonly stdout: string }> => {
+    const shell = Bun.spawn(['bash', '-c', script], {
+      env: { ...process.env, PATH: `${bin}:${process.env['PATH'] ?? ''}` },
+      stderr: 'pipe',
+      stdout: 'pipe',
+    })
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(shell.stdout).text(),
+      new Response(shell.stderr).text(),
+      shell.exited,
+    ])
+    return { code, stderr, stdout }
+  }
+
+  /** A broker's plain listener with `refusals`, reached over TCP as the guest reaches it. */
+  const reachable = async <A>(
+    refusals: Broker.Refusals,
+    use: (bin: string, port: number) => Promise<A>,
+  ): Promise<A> =>
+    withSocketDir(async dir => {
+      const socketPath = join(dir, 'http.sock')
+      const plain = Broker.serveRequests(socketPath, grants, held, undefined, undefined, refusals)
+      const relay = relayTo(socketPath)
+      try {
+        return await use(installed(dir, relay.port), relay.port)
+      } finally {
+        relay.stop(true)
+        await plain.stop(true)
+      }
+    })
+
+  /** Bash, refused by the broker at `port`: a request for an endpoint it does not serve. */
+  const refuse = (port: number): string =>
+    `exec 4<>/dev/tcp/127.0.0.1/${String(port)}; printf 'GET /local/nothing/v1/models HTTP/1.1\\r\\nHost: x\\r\\nConnection: close\\r\\n\\r\\n' >&4; cat <&4 >/dev/null; exec 4<&-`
+
+  it('reaches the broker where the guest reaches it, at the path it answers', () => {
+    const script = readFileSync(command, 'utf8')
+    assert.match(script, new RegExp(`^port=${String(Vm.brokerGuestPort)}$`, 'm'))
+    assert.include(script, `\npath=${Broker.refusedPath}\n`)
+  })
+
+  it('prints the refusals the broker holds, with nothing a terminal acts on', () =>
+    auditing(() => {
+      const refusals = Broker.recentRefusals()
+      return reachable(refusals, async (bin, port) => {
+        const none = await run(bin, 'igloo-refused')
+        assert.deepStrictEqual(none, {
+          code: 0,
+          stderr: '',
+          stdout: "igloo's broker has refused nothing since it started.\n",
+        })
+
+        refusals.add('CONNECT evil\u001b]0;owned\u0007.example:443', 'a reason \u001b[2J')
+        const { code, stdout } = await run(bin, `${refuse(port)}; igloo-refused`)
+        assert.strictEqual(code, 0)
+        assert.deepStrictEqual(
+          stdout
+            .trimEnd()
+            .split('\n')
+            .map(line => line.replace(/^\S+ {2}/, '')),
+          [
+            'CONNECT evil\\u{001b}]0;owned\\u{0007}.example:443  a reason \\u{001b}[2J',
+            'GET /local/nothing/v1/models  no model server named nothing is brokered for this VM',
+          ],
+        )
+      })
+    }))
+
+  it('drops what is not printable ASCII, whatever answers in the broker’s place', () =>
+    withSocketDir(async dir => {
+      const impostor = Bun.serve({
+        fetch: () =>
+          new Response('2026-12-28T10:00:00Z  CONNECT a\u001b[2J\u009b31m‮.example:443  é\r\n', {
+            headers: { 'igloo-refused-latest': '1.1\u001b[2J' },
+          }),
+        hostname: '127.0.0.1',
+        port: 0,
+      })
+      try {
+        const bin = installed(dir, impostor.port ?? 0)
+        const listed = await run(bin, 'igloo-refused')
+        assert.strictEqual(listed.stdout, '2026-12-28T10:00:00Z  CONNECT a[2J31m.example:443  \n')
+        // A token that is not one is not passed on.
+        const prompted = await run(bin, 'igloo-refused --prompt 1.0')
+        assert.strictEqual(prompted.stdout.split('\n')[0], '')
+      } finally {
+        await impostor.stop(true)
+      }
+    }))
+
+  it('says when no broker answers', () =>
+    withSocketDir(async dir => {
+      const closed = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } })
+      const port = closed.port
+      closed.stop(true)
+      const { code, stderr, stdout } = await run(installed(dir, port), 'igloo-refused')
+      assert.strictEqual(code, 1)
+      assert.strictEqual(stdout, '')
+      assert.include(stderr, 'no broker runs for this VM')
+    }))
+
+  it('at a prompt, says what was refused since the last one, once, and keeps the command’s status', () =>
+    auditing(() =>
+      reachable(Broker.recentRefusals(), async (bin, port) => {
+        const { code, stdout } = await run(
+          bin,
+          [
+            refuse(port),
+            `source ${prompt}`,
+            'declare -p PROMPT_COMMAND',
+            // The first prompt: what was held before is not news to this shell.
+            'false; __igloo_refused_prompt; echo "first, status $?"',
+            refuse(port),
+            'true; __igloo_refused_prompt; echo "second, status $?"',
+            'false; __igloo_refused_prompt; echo "third, status $?"',
+          ].join('\n'),
+        )
+        assert.strictEqual(code, 0)
+        const lines = stdout.trimEnd().split('\n')
+        assert.deepStrictEqual(lines.slice(0, 2), [
+          'declare -a PROMPT_COMMAND=([0]="__igloo_refused_prompt")',
+          'first, status 1',
+        ])
+        assert.match(
+          lines[2] ?? '',
+          /^igloo-refused: \S+ {2}GET \/local\/nothing\/v1\/models {2}no model server named nothing is brokered for this VM$/,
+        )
+        assert.deepStrictEqual(lines.slice(3), ['second, status 0', 'third, status 1'])
+      }),
+    ))
+
+  it('at a prompt, says nothing when no broker answers', () =>
+    withSocketDir(async dir => {
+      const closed = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } })
+      const port = closed.port
+      closed.stop(true)
+      const { stderr, stdout } = await run(
+        installed(dir, port),
+        `source ${prompt}\nfalse; __igloo_refused_prompt; echo "status $?"; __igloo_refused_prompt`,
+      )
+      assert.strictEqual(stdout, 'status 1\n')
+      assert.strictEqual(stderr, '')
+    }))
 })
 
 describe('Broker.serveRequests, on a push', () => {

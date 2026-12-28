@@ -1,6 +1,16 @@
 # Guest configuration shared by every VM. All of it is overridable by a
 # caller's `contentModules`; see `mkRunner` for what is not.
 { lib, pkgs, ... }:
+let
+  # What igloo's broker most recently refused this VM, and why, from the
+  # broker's own port: for a person at a guest terminal and for an agent
+  # whose client reported no more than a failed connection.
+  iglooRefused = pkgs.writeShellApplication {
+    name = "igloo-refused";
+    runtimeInputs = [ pkgs.coreutils ];
+    text = builtins.readFile ./igloo-refused.sh;
+  };
+in
 {
   imports = [
     ./containers.nix
@@ -32,7 +42,13 @@
     # termite→vte, which is uncached and fails to build.
     pkgs.ghostty.terminfo
     pkgs.kitty.terminfo
+    iglooRefused
   ];
+
+  # A prompt that says when the broker refused something since the last one.
+  # Interactive shells only: an agent's shell tool draws no prompt, and finds
+  # `igloo-refused` by being told of it.
+  programs.bash.interactiveShellInit = builtins.readFile ./igloo-refused-prompt.sh;
 
   services.openssh = {
     # The management channel is AF_VSOCK (see `mkRunner`), and nothing
