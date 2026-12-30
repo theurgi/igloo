@@ -135,6 +135,22 @@ in
   # on the boot critical path, serialising the chain sshd waits on.
   networking.firewall.enable = false;
 
+  # Waits at boot that only ever time out in this VM.
+  boot.kernelParams = [
+    # The kernel reads the CMOS clock early, for a suspend debugging aid,
+    # and retries for a second when there is none. QEMU's microvm machine
+    # has none under KVM.
+    "initcall_blacklist=early_resume_init"
+    # systemd asks the console for its terminal's name and size each time
+    # it starts as PID 1, and waits for each answer. The console is a log
+    # file on the host, which never answers. A dumb terminal is not asked.
+    "TERM=dumb"
+    # systemd holds back mounts for the rest of a second once it has seen
+    # five mount events in it, and a guest's few shares are enough to reach
+    # that. The kernel passes this on to systemd as an environment variable.
+    "SYSTEMD_DEFAULT_MOUNT_RATE_LIMIT_BURST=100"
+  ];
+
   # The rootfs is a tmpfs rebuilt every boot, so almost nothing consults
   # this. Pinned to a known-good release rather than tracked.
   system.stateVersion = "24.11";
