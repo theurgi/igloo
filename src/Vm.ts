@@ -991,7 +991,10 @@ const awaitSockets = Effect.fnUntraced(function* (
 const awaitReady = Effect.fnUntraced(function* (bins: Binaries, spec: VmSpec, boot: BootLog.Boot) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
   return yield* waitUntil({
-    every: '1 second',
+    // Every round the guest is answering and not asked is a round the launch
+    // waits for nothing. A check the guest is not listening for yet is
+    // refused at once, so asking often costs a short-lived ssh and no more.
+    every: '100 millis',
     // A guest that will never answer is the common failure, and QEMU reports it
     // by exiting — no `/dev/vhost-vsock`, a CID already in use, a kernel panic.
     failed: ifExited(
