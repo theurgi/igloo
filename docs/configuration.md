@@ -296,6 +296,7 @@ generated file.
 | `disk`          | user and project | unset: no disk  | The size of the VM's own disk, in MiB.                          |
 | `network`       | user and project | `"none"`        | What the VM can reach: `"none"`, a list of sites, `"internet"`. |
 | `ports`         | project          | `[ ]`           | Guest ports published on the host's loopback.                   |
+| `context`       | project          | none            | Host folders the guest reads, at `/context/<name>`.             |
 | `secrets`       | user and project | none            | Credentials, brokered or delivered.                             |
 | `profiles`      | user and project | igloo's own     | What a brokered credential may do at a service.                 |
 | `modelServers`  | user and project | none            | Model servers on this machine the broker may call.              |
@@ -363,6 +364,40 @@ user layer's. [Named lists](network.md#named-lists) lists igloo's, and what `@gi
 **`ports`** publishes guest ports on the host's loopback, as a number for the same port on both
 sides or as `{ guest = 5173; host = 5174; }`. It is the project's alone.
 [Network](network.md#published-ports) has the details.
+
+**`context`** gives the guest a read-only view of folders on this machine, each at
+`/context/<name>`:
+
+```nix
+context.notes = "/home/you/notes";               # the guest reads /context/notes
+context.api = "/home/you/projects/api/workspace"; # another project's workspace
+```
+
+It is for context: another project's code, a subfolder of one, notes, documentation, without copying
+them into the workspace and without putting two projects in one VM. It is the project's alone. A
+link in the workspace does not do the same: the guest follows a link in its own filesystem, where a
+folder of the host's is not. A name is letters, digits and `-`, at most 20 long, and a folder is an
+absolute path, written as a string: a path written as `./notes` is copied into the Nix store when
+the policy is evaluated, and is refused.
+
+- **The guest cannot write it.** The host side serves it read-only, whatever the guest does with its
+  mount, and a write fails with `EROFS`. You can keep editing it on the host.
+- **It is live, almost.** A change on the host shows in the guest within about a second. A program
+  in the guest that watches for changes, such as a test watcher or a dev server, is not told of one;
+  it sees the new contents when it next reads them.
+- **The guest reads all of it, and can send what it reads** anywhere the project's `network` lets it
+  reach. A `.env` file, a token in a `.git/config`, or anything else under the folder goes with it.
+- **Another project's workspace carries what that project's agent wrote.** If that project is the
+  less careful of the two, what its agent wrote there reaches this one's as context, instructions
+  included.
+- **Some folders are refused**, at `igloo up`: one that does not exist or is not a folder, one in
+  the Nix store, one inside a project's `.igloo/`, and one that holds a project anywhere beneath it,
+  links not followed. A project's `.igloo/` holds the key the host reaches its VM with, and its
+  guest's home, where its agents keep their logins; name that project's `workspace/`, or a folder in
+  it, instead. The check is made at each launch, so a project made beneath a view while the VM runs
+  is not caught until the next.
+- **A change to `context` takes a restart.** Each folder is a share of the VM, so `igloo restart`
+  applies a change, and `igloo up` against a running VM lists it.
 
 **`secrets`** declares credentials. A project's own go to that project. The user layer's go to the
 projects each one lists. [Credentials](credentials.md) covers both. A brokered credential names its

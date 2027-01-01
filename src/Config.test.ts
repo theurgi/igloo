@@ -145,6 +145,7 @@ describe('Config.compose', () => {
   it('gives a VM with no configuration the settled defaults', () => {
     assert.deepStrictEqual(composed({}), {
       brokerMem: undefined,
+      context: [],
       disk: undefined,
       mem: 4096,
       modelServers: [],
@@ -162,6 +163,7 @@ describe('Config.compose', () => {
       composed({ user: { brokerMem: 512, disk: 20480, mem: 8192, vcpu: 8 } }),
       {
         brokerMem: 512,
+        context: [],
         disk: 20480,
         mem: 8192,
         modelServers: [],
@@ -574,6 +576,7 @@ describe('Config.resolve', () => {
 
         assert.deepStrictEqual(config.policy, {
           brokerMem: undefined,
+          context: [],
           disk: undefined,
           mem: 2047,
           modelServers: [],
@@ -1478,6 +1481,70 @@ describe('Config.compose: published ports', () => {
 
   it('keeps it in the project, where what is being served is decided', () => {
     assert.include(refused({ user: { ports: [3000] } }), userPolicyName)
+  })
+})
+
+describe('Config.compose: context', () => {
+  it('reads each view by name, sorted', () => {
+    assert.deepStrictEqual(
+      composed({
+        project: { context: { notes: '/home/you/notes', api: '/home/you/projects/api/workspace' } },
+      }).context,
+      [
+        { name: 'api', path: '/home/you/projects/api/workspace' },
+        { name: 'notes', path: '/home/you/notes' },
+      ],
+    )
+  })
+
+  it('names no host folder by default', () => {
+    assert.deepStrictEqual(composed({ project: {} }).context, [])
+  })
+
+  it('refuses anything but names to folders', () => {
+    for (const context of ['/home/you/notes', ['/home/you/notes'], 3]) {
+      const message = refused({ project: { context } })
+      assert.include(message, projectPolicyPath)
+      assert.include(message, 'attribute set of names to folders')
+    }
+    assert.include(refused({ project: { context: { notes: 3 } } }), '`context.notes`')
+  })
+
+  it('refuses a name that is not one path component of letters, digits and -', () => {
+    for (const name of ['', '.', '..', '-notes', 'my notes', 'a/b', 'notes.md', 'x'.repeat(21)]) {
+      const message = refused({ project: { context: { [name]: '/home/you/notes' } } })
+      assert.include(message, 'is not a name a view can have', JSON.stringify(name))
+    }
+    assert.deepStrictEqual(
+      composed({ project: { context: { ['A1-b'.padEnd(20, 'c')]: '/home/you/notes' } } }).context
+        .length,
+      1,
+    )
+  })
+
+  it('refuses a relative path, and says nothing expands ~', () => {
+    assert.include(
+      refused({ project: { context: { notes: 'notes' } } }),
+      'must be an absolute path',
+    )
+    assert.include(
+      refused({ project: { context: { notes: '~/notes' } } }),
+      'Nothing expands `~` in it',
+    )
+  })
+
+  it('refuses a path in the store, where a path literal is copied', () => {
+    for (const folder of ['/nix/store', '/nix/store/abc-notes']) {
+      const message = refused({ project: { context: { notes: folder } } })
+      assert.include(message, 'in the Nix store', folder)
+      assert.include(message, 'name it as a string instead')
+    }
+  })
+
+  it('keeps it in the project, beside the project it is for', () => {
+    const message = refused({ user: { context: { notes: '/home/you/notes' } } })
+    assert.include(message, userPolicyName)
+    assert.include(message, "is a project's own")
   })
 })
 

@@ -14,8 +14,9 @@ The agent is assumed to be hostile, or to be steered by something that is: a pro
 poisoned dependency, a script it was talked into running. It has root inside its VM. What igloo
 keeps out of its reach:
 
-- **The host's files.** The guest sees its project's `workspace/` and its own `/root`, and a Nix
-  store holding only its own closure. Nothing else on the host is shared.
+- **The host's files.** The guest sees its project's `workspace/` and its own `/root`, a Nix store
+  holding only its own closure, and, read-only, any folder the project's policy names in `context`.
+  Nothing else on the host is shared.
 - **Credentials.** A brokered credential stays on the host. The guest can make the requests its
   grant allows — this provider, these repositories — and never holds the key.
 - **The network.** No guest has a network card. Everything that leaves goes through a broker on the
@@ -27,11 +28,11 @@ keeps out of its reach:
   network: a source no binary cache has is yours to build, after reviewing it.
 
 What it does not protect: anything the guest can already reach. The workspace and `/root` are the
-agent's to read, change and send anywhere the policy lets the VM reach: nowhere by default, and
-under the `internet` network mode any public address. A credential handed to the guest with
-`mode = "deliver"`, or a login an agent stores in `/root`, is the agent's too. Files the guest
-writes are untrusted on the host: running `git` on the host in a workspace the agent has written
-runs its hooks and its configuration as you.
+agent's to read, change and send, and a `context` folder to read and send, anywhere the policy lets
+the VM reach: nowhere by default, and under the `internet` network mode any public address. A
+credential handed to the guest with `mode = "deliver"`, or a login an agent stores in `/root`, is
+the agent's too. Files the guest writes are untrusted on the host: running `git` on the host in a
+workspace the agent has written runs its hooks and its configuration as you.
 
 The VM boundary is KVM and QEMU. QEMU runs as your user, confined to the Nix store, its own VM's
 runtime directory and the two devices it drives, so a guest that escapes into it finds none of your

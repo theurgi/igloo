@@ -1767,6 +1767,88 @@ EOF
 	fi
 	rm -f "$project/igloo-policy.nix" "$disk_image"
 
+	# --------------------------------------------- a folder the guest reads --
+	#
+	# `context` names a folder of the host's, which the guest reads at
+	# /context/<name> and cannot write: its daemon serves it read-only, whatever
+	# the guest does with its own mount. A change made on the host shows in the
+	# running guest. A folder that holds a project is refused before anything is
+	# built, since the guest would read that project's .igloo/ through it.
+	section "a folder the guest reads"
+	say ""
+	say "Launching again, with a folder the guest reads…"
+
+	context_dir="$scratch/context-notes"
+	mkdir -p "$context_dir"
+	echo before >"$context_dir/igloo-verify"
+	printf '{ context.notes = "%s"; }\n' "$context_dir" >"$project/igloo-policy.nix"
+	if step up-context -- "$repo/bin/igloo" up; then
+		vm_up=yes
+		{
+			echo "=== findmnt /context/notes"
+			guest 'findmnt -no FSTYPE,OPTIONS /context/notes'
+			echo "=== read"
+			guest 'cat /context/notes/igloo-verify'
+		} >"$out/artifacts/context.txt" 2>&1
+		read_first=$(guest 'cat /context/notes/igloo-verify' 2>/dev/null)
+
+		echo after >"$context_dir/igloo-verify"
+		sleep 3
+		read_after=$(guest 'cat /context/notes/igloo-verify' 2>/dev/null)
+		echo "=== read after the host changed it: $read_after" >>"$out/artifacts/context.txt"
+
+		# Written, removed and made beside, each of which the daemon has to
+		# refuse. The guest's mount is read-write, so a refusal is the daemon's.
+		{
+			echo "=== write, remove, create"
+			guest 'echo guest >/context/notes/igloo-verify; rm -f /context/notes/igloo-verify; touch /context/notes/igloo-verify-made; mkdir /context/notes/igloo-verify-dir' 2>&1
+		} >>"$out/artifacts/context.txt" 2>&1
+
+		if [ "$read_first" = before ]; then
+			verdict PASS context-read "the guest reads a folder its policy names in context, at /context/<name>"
+		else
+			verdict FAIL context-read "the guest did not read the folder at /context/notes — read artifacts/context.txt"
+		fi
+		if [ "$read_after" = after ]; then
+			verdict PASS context-live "a change made on the host to a context folder shows in the running guest"
+		else
+			verdict FAIL context-live "the guest still read ${read_after:-nothing} after the host changed the file — read artifacts/context.txt"
+		fi
+		if [ "$(cat "$context_dir/igloo-verify")" = after ] && [ ! -e "$context_dir/igloo-verify-made" ] &&
+			[ ! -e "$context_dir/igloo-verify-dir" ] && grep -q 'Read-only file system' "$out/artifacts/context.txt"; then
+			verdict PASS context-read-only "the guest's root cannot write, remove or create anything in a context folder"
+		else
+			verdict FAIL context-read-only "the guest changed a context folder, or was not refused as read-only — read artifacts/context.txt"
+		fi
+
+		context_unit=$(own_units 'igloo-*-virtiofsd-context-notes.service' | head -1)
+		if [ -n "$context_unit" ] &&
+			systemctl --user show "$context_unit" -p ExecStart --value | grep -q -- '--readonly'; then
+			verdict PASS context-daemon-read-only "the context folder's daemon runs with --readonly"
+		else
+			verdict FAIL context-daemon-read-only "no daemon for the context folder, or one without --readonly"
+		fi
+
+		step down-context -- "$repo/bin/igloo" down
+		vm_up=""
+	else
+		verdict FAIL context-read "a VM with a context folder did not come up — read steps/up-context.txt"
+	fi
+	keep_boot up-context
+
+	# The scratch directory holds this very project, .igloo/ and all.
+	printf '{ context.notes = "%s"; }\n' "$scratch" >"$project/igloo-policy.nix"
+	if step context-project-refused -- "$repo/bin/igloo" up; then
+		"$repo/bin/igloo" down >>"$out/steps/context-project-refused.txt" 2>&1
+		verdict FAIL context-project-refused "a context folder holding a project launched its VM"
+	elif grep -q 'which holds the project at' "$out/steps/context-project-refused.txt"; then
+		verdict PASS context-project-refused "a context folder that holds a project is refused before its VM is launched"
+	else
+		verdict FAIL context-project-refused "the launch failed, but not on the project — read steps/context-project-refused.txt"
+	fi
+	rm -f "$project/igloo-policy.nix"
+	rm -rf "$context_dir"
+
 	# ------------------------------------------------ a store the guest adds to --
 	#
 	# igloo.writableStore, under a scratch user layer so that the network is

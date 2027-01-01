@@ -6,6 +6,7 @@ import * as Virtiofs from './Virtiofs.ts'
 
 const share: Virtiofs.Served = {
   socket: 'guest-virtiofs-ro-store.sock',
+  readOnly: true,
   source: '/nix/store',
   store: true,
   tag: 'ro-store',
@@ -31,6 +32,7 @@ describe('Virtiofs.argv', () => {
       owner,
       share: {
         socket: 'guest-virtiofs-home.sock',
+        readOnly: false,
         source: '/host/proj/.igloo/home',
         store: false,
         tag: 'home',
@@ -76,6 +78,7 @@ describe('Virtiofs.argv', () => {
       owner,
       share: {
         socket: 'guest-virtiofs-home.sock',
+        readOnly: false,
         source: '/host/proj/.igloo/home',
         store: false,
         tag: 'home',
@@ -88,6 +91,25 @@ describe('Virtiofs.argv', () => {
     assert.include(home, '--posix-acl')
   })
 
+  it('refuses the guest’s writes to a view, and keeps the user’s ids as they are', () => {
+    const view = Virtiofs.argv({
+      owner,
+      share: {
+        readOnly: true,
+        socket: 'guest-virtiofs-context-notes.sock',
+        source: '/home/you/notes',
+        store: false,
+        tag: 'context-notes',
+      },
+      threads: 8,
+      virtiofsd: '/store/bin/virtiofsd',
+    })
+    assert.include(view, '--readonly')
+    assert.include(view, '--shared-dir=/home/you/notes')
+    assert.include(view, '--sandbox=namespace')
+    assert.isFalse(view.some(arg => arg.startsWith('--translate-')))
+  })
+
   it('suppresses submount announcements', () => {
     // Without it the guest auto-mounts a virtiofs per closure path, and tearing
     // those down at poweroff hangs the shutdown job.
@@ -97,10 +119,12 @@ describe('Virtiofs.argv', () => {
 
 describe('Virtiofs.match', () => {
   const expected = [
-    { source: '/p/home', tag: 'home' },
-    { source: '/p/workspace', tag: 'workspace' },
+    { readOnly: false, source: '/p/home', tag: 'home' },
+    { readOnly: true, source: '/p/notes', tag: 'context-notes' },
+    { readOnly: false, source: '/p/workspace', tag: 'workspace' },
   ]
   const declared: Virtiofs.Share[] = [
+    { socket: 'g-virtiofs-context-notes.sock', source: '/p/notes', tag: 'context-notes' },
     { socket: 'g-virtiofs-home.sock', source: '/p/home', tag: 'home' },
     { socket: 'g-virtiofs-ro-store.sock', source: '/nix/store', tag: 'ro-store' },
     { socket: 'g-virtiofs-workspace.sock', source: '/p/workspace', tag: 'workspace' },
@@ -110,16 +134,30 @@ describe('Virtiofs.match', () => {
     return Result.isFailure(result) ? result.failure : ''
   }
 
-  it('serves the shares asked for, in the order declared, marking the store’s', () => {
+  it('serves the shares asked for, in the order declared, marking the store’s and the read-only ones', () => {
     const result = Virtiofs.match(declared, expected)
     assert.isTrue(Result.isSuccess(result))
     assert.deepStrictEqual(
-      Result.isSuccess(result) ? result.success.map(({ store, tag }) => ({ store, tag })) : [],
+      Result.isSuccess(result)
+        ? result.success.map(({ readOnly, store, tag }) => ({ readOnly, store, tag }))
+        : [],
       [
-        { store: false, tag: 'home' },
-        { store: true, tag: 'ro-store' },
-        { store: false, tag: 'workspace' },
+        { readOnly: true, store: false, tag: 'context-notes' },
+        { readOnly: false, store: false, tag: 'home' },
+        { readOnly: true, store: true, tag: 'ro-store' },
+        { readOnly: false, store: false, tag: 'workspace' },
       ],
+    )
+  })
+
+  it('refuses a view asked for, from another source', () => {
+    assert.include(
+      refusal(
+        declared.map(entry =>
+          entry.tag === 'context-notes' ? { ...entry, source: '/home' } : entry,
+        ),
+      ),
+      'declares context-notes as /home, where igloo asked for /p/notes',
     )
   })
 
@@ -162,7 +200,7 @@ describe('Virtiofs.match', () => {
   it('refuses a runner missing a share asked for, the store’s included', () => {
     assert.include(
       refusal(declared.filter(entry => entry.tag === 'home')),
-      'declares no share for ro-store, workspace',
+      'declares no share for ro-store, context-notes, workspace',
     )
   })
 })

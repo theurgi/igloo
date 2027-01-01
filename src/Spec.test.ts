@@ -10,6 +10,7 @@ import * as Spec from './Spec.ts'
 const facts: Spec.Facts = {
   iglooFlakePath: '/store/igloo',
   cid: 1234,
+  context: [],
   diskImage: '/home/you/api/.igloo/disk.img',
   homeDir: '/home/you/api/.igloo/home',
   label: 'api',
@@ -23,6 +24,7 @@ const facts: Spec.Facts = {
 
 const policy: Config.Policy = {
   brokerMem: undefined,
+  context: [],
   disk: undefined,
   mem: 4096,
   modelServers: [],
@@ -249,6 +251,20 @@ describe('Spec.fromConfig, on the rest of what it decides', () => {
     )
     assert.strictEqual(runner.mem, policy.mem)
     assert.strictEqual(runner.vcpu, policy.vcpu)
+  })
+
+  it('shares each view at /context/<name>, and has the launch serve it read-only', () => {
+    const plan = planFor({}, { ...facts, context: [{ name: 'notes', source: '/home/you/notes' }] })
+    assert.deepStrictEqual(plan.runner.shares.at(-1), {
+      mountPoint: '/context/notes',
+      source: '/home/you/notes',
+      tag: 'context-notes',
+    })
+    assert.deepStrictEqual(plan.shares, [
+      { readOnly: false, source: facts.workspaceDir, tag: 'workspace' },
+      { readOnly: false, source: facts.homeDir, tag: 'home' },
+      { readOnly: true, source: '/home/you/notes', tag: 'context-notes' },
+    ])
   })
 })
 

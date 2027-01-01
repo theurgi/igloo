@@ -76,12 +76,13 @@ To remove a project, `igloo down` it and delete the directory.
 
 ## What the guest sees
 
-| Guest path   | Host source       | Notes                                            |
-| ------------ | ----------------- | ------------------------------------------------ |
-| `/workspace` | `workspace/`      | Read-write. Where a login shell starts.          |
-| `/root`      | `.igloo/home/`    | Read-write, and kept across boots.               |
-| `/nix/store` | the host's store  | Read-only, and holding only this VM's closure.   |
-| `/persist`   | `.igloo/disk.img` | Only with `disk` set. A disk of the guest's own. |
+| Guest path        | Host source       | Notes                                            |
+| ----------------- | ----------------- | ------------------------------------------------ |
+| `/workspace`      | `workspace/`      | Read-write. Where a login shell starts.          |
+| `/root`           | `.igloo/home/`    | Read-write, and kept across boots.               |
+| `/nix/store`      | the host's store  | Read-only, and holding only this VM's closure.   |
+| `/persist`        | `.igloo/disk.img` | Only with `disk` set. A disk of the guest's own. |
+| `/context/<name>` | a folder you name | Only with `context` set. Read-only.              |
 
 Everything else is a tmpfs, built fresh on every boot. A file written outside `/workspace` and
 `/root` is gone after `igloo down`, and so is anything installed imperatively. Packages come from

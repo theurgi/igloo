@@ -54,13 +54,13 @@ reaching the guest's sshd over vsock through systemd's `systemd-ssh-proxy`; `ssh
 A VM is a set of transient systemd user units in one slice, `igloo-<id>.slice`, where `<id>` is
 `<label>-<cid in hex>` and the label is the project directory's name.
 
-| Unit                         | Runs                                                                                               | Confinement                                   | Started                             |
-| ---------------------------- | -------------------------------------------------------------------------------------------------- | --------------------------------------------- | ----------------------------------- |
-| `igloo-<id>-virtiofsd-<tag>` | `virtiofsd` for one share: `ro-store`, `workspace` or `home`; the store's under `igloo-store-view` | virtiofsd's own sandbox, `Systemd.FileServer` | always                              |
-| `igloo-<id>-qemu`            | the runner's `bin/microvm-run`                                                                     | `Systemd.Hypervisor`                          | always                              |
-| `igloo-<id>-broker`          | `igloo-broker`, under `igloo-landlock`                                                             | `Systemd.CredentialHolder`                    | when the VM has a grant or a tunnel |
-| `igloo-<id>-tether`          | `ssh -R`: the guest's `127.0.0.1:3128` to the broker's socket, and `:3129` to the tunnel's         | `Systemd.Forwarder`, a network of its own     | with the broker                     |
-| `igloo-<id>-ports`           | `ssh -L`: each published port, from the host's `127.0.0.1` to the guest's; under `igloo-landlock`  | `Systemd.Forwarder`, the host's network       | when the project publishes ports    |
+| Unit                         | Runs                                                                                                                 | Confinement                                   | Started                             |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- | ----------------------------------- |
+| `igloo-<id>-virtiofsd-<tag>` | `virtiofsd` for one share: `ro-store`, `workspace`, `home` or `context-<name>`; the store's under `igloo-store-view` | virtiofsd's own sandbox, `Systemd.FileServer` | always                              |
+| `igloo-<id>-qemu`            | the runner's `bin/microvm-run`                                                                                       | `Systemd.Hypervisor`                          | always                              |
+| `igloo-<id>-broker`          | `igloo-broker`, under `igloo-landlock`                                                                               | `Systemd.CredentialHolder`                    | when the VM has a grant or a tunnel |
+| `igloo-<id>-tether`          | `ssh -R`: the guest's `127.0.0.1:3128` to the broker's socket, and `:3129` to the tunnel's                           | `Systemd.Forwarder`, a network of its own     | with the broker                     |
+| `igloo-<id>-ports`           | `ssh -L`: each published port, from the host's `127.0.0.1` to the guest's; under `igloo-landlock`                    | `Systemd.Forwarder`, the host's network       | when the project publishes ports    |
 
 Each unit's environment is what its launch gives it, `PATH` and a forward's `SHELL`, and the
 variables systemd sets for it, such as `CREDENTIALS_DIRECTORY`. None of the user manager's reaches
@@ -100,7 +100,8 @@ In `$XDG_RUNTIME_DIR/igloo/`, a tmpfs:
 1. `Project.find` walks up from the working directory to the marker, refusing one inside another
    project's workspace or home. `Config.resolve` refuses a policy file in the workspace, reads the
    policy files in one confined `nix eval`, composes them (`Config.compose`) and lists the content
-   layers that exist.
+   layers that exist. `Project.resolveContext` resolves each folder the policy names in `context`
+   and refuses one the guest may not read.
 2. For a broker that answers a name, `Tls.ensure` makes or finds the project's certificate.
    `Spec.fromConfig` decides where each credential goes, the broker's grants, what the guest is told
    about the broker, and the runner's arguments, the authority the guest trusts among them. What the
@@ -144,7 +145,7 @@ tests run, in `src/broker.proxy.test.ts`.
 | ------------------------------ | ------------------------------------------------------------------------------------------------ |
 | `index.ts`                     | The CLI's commands, and the one module of it that reads the process environment.                 |
 | `Binaries.ts`                  | The external programs igloo runs, each overridable by an `IGLOO_*` variable.                     |
-| `Project.ts`                   | The marker, finding a project, creating one, and every path derived from its root.               |
+| `Project.ts`                   | The marker, finding a project, creating one, every path derived from its root, and `context`.    |
 | `Projects.ts`                  | `ls --all`: every project under the user layer's roots, and what each shows, evaluating nothing. |
 | `Templates.ts`                 | A new project's starting files: one set of the user layer's templates, written by `init`.        |
 | `Cid.ts`                       | The vsock CID, a hash of the project's canonical root.                                           |
@@ -222,7 +223,8 @@ proxy are the user layer's defaults, which a project's file replaces with no bou
 outside the workspace, so the guest cannot write it, and whoever does owns the machine the VM runs
 on (`Config.compose`, through `settings`, `readSize` and `readNetwork`). A credential or a model
 server the user layer declares reaches only the projects its `projects` lists (`Config.compose`).
-Which directories are shared is not a setting (`Spec.fromConfig`, `mkRunner`).
+Which of the project's directories are shared is not a setting, and the only other folders a guest
+sees are the ones its project's `context` names, read-only (`Spec.fromConfig`, `mkRunner`).
 
 What a brokered credential may do at a service is a profile, `profiles` in either layer, beneath
 which igloo's own sit, read from its package rather than from any layer (`Profiles.shipped`). The
@@ -258,10 +260,11 @@ guest's root does not.
 
 **Held by:** `mkRunner`'s `pins`, `Systemd.Hypervisor`, `Config.compose`, `Spec.fromConfig`.
 
-### The guest sees its workspace, its home, its disk and its own closure, and nothing else of the host
+### The guest sees its workspace, its home, its disk, its own closure and its project's `context`, and nothing else of the host
 
-`microvm.shares` is pinned to three shares: the store, the project's `workspace/` and its
-`.igloo/home/` (`Spec.fromConfig`). `microvm.storeOnDisk` is pinned off, and `microvm.devices`
+`microvm.shares` is pinned to the store, the project's `workspace/` and its `.igloo/home/`, and one
+share for each folder the project's policy names in `context`, which the guest mounts at
+`/context/<name>` (`Spec.fromConfig`). `microvm.storeOnDisk` is pinned off, and `microvm.devices`
 empty. `microvm.volumes` is pinned empty too, or for a project whose policy sets `disk`, to the one
 file `.igloo/disk.img`, which the runner's script neither creates nor formats: the host gives it a
 length (`Vm.ensureDisk`) and never reads it, and everything in it is the guest's. The store's
@@ -269,14 +272,23 @@ virtio-fs daemon runs under `igloo-store-view`, in a mount namespace whose `/nix
 runner's closure and nothing else, each path bound read-only, and serves it with `--readonly`. An
 empty closure stops the launch rather than serving the whole store. The rest of the project, the
 host's key in `.igloo/ssh/` among it, is not shared. A launch serves a runner's shares only if they
-are those three, each by its tag with its source exactly and its socket a bare file name, and which
-one is the store's is decided by that comparison. A guest with `igloo.writableStore` mounts an
-overlay over that share, with its upper layer and Nix's database on its own disk
-(`nix/writable-store.nix`): what it adds to its store is written there, and the share and the host's
-store are as they were.
+are those, each by its tag with its source exactly and its socket a bare file name, and which one is
+the store's, and which are read-only, is decided by the launch rather than read from the runner. A
+guest with `igloo.writableStore` mounts an overlay over the store's share, with its upper layer and
+Nix's database on its own disk (`nix/writable-store.nix`): what it adds to its store is written
+there, and the share and the host's store are as they were.
 
-**Held by:** `mkRunner`'s `pins`, `Spec.fromConfig`, `Vm.launch`, `Virtiofs.match`, `store-view.c`,
-`Virtiofs.argv`.
+A folder `context` names is resolved through links at every launch, and refused if it is missing, is
+not a directory, or is in the store, inside a project's `.igloo/`, or holds a project anywhere
+beneath it, links not followed (`Project.resolveContext`): a project's `.igloo/` holds the key the
+host reaches its guest with, and its `home/` is that guest's `/root`. A project made beneath a view
+while its VM runs is not seen until the next launch. Its daemon serves it with `--readonly`, the
+daemon's rule and not the guest's: the guest mounts every share read-write, and microvm.nix's
+`readOnly` does nothing for a virtio-fs share. What the guest reads there it can send wherever its
+network reaches, and a view of another project's workspace carries what that project's guest wrote.
+
+**Held by:** `mkRunner`'s `pins`, `Spec.fromConfig`, `Project.resolveContext`, `Vm.launch`,
+`Virtiofs.match`, `store-view.c`, `Virtiofs.argv`.
 
 ### The broker constructs every upstream request from its grants
 

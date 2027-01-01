@@ -577,7 +577,7 @@ const specIn = (dir: string, label: string, cid = 42): VmSpec => ({
   inputRoots: { dir: `${dir}/project/.igloo/runners/inputs`, sources: [] },
   runnerRootLink: `${dir}/project/.igloo/runners/current`,
   runtimeDir: `${dir}/run`,
-  shares: [{ source: `${dir}/workspace`, tag: 'workspace' }],
+  shares: [{ readOnly: false, source: `${dir}/workspace`, tag: 'workspace' }],
   unitEnv: { PATH },
   owner: { gid: 100, uid: 1000 },
   virtiofsdThreads: 2,
