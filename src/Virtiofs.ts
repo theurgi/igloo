@@ -47,21 +47,28 @@ export const shares = Effect.fnUntraced(function* (outPath: string) {
 
 /**
  * A share a runner has to declare, as the launch asked for it: its tag and its
- * source. Not its socket, which is named after the guest's hostname.
+ * source, and whether its daemon serves it read-only. Not its socket, which is
+ * named after the guest's hostname.
+ *
+ * Whether a share is read-only is the launch's to say and never the runner's,
+ * which declares no such thing: microvm.nix's `readOnly` does nothing for a
+ * virtio-fs share, and the guest mounts every one read-write.
  */
 export interface Expected {
+  readonly readOnly: boolean
   readonly source: string
   readonly tag: string
 }
 
 /** The store's share, which `mkRunner` adds to every runner. */
-export const storeShare: Expected = { source: storeDir, tag: 'ro-store' }
+export const storeShare: Expected = { readOnly: true, source: storeDir, tag: 'ro-store' }
 
 /**
- * A share to serve, and whether it is the store's: the one whose daemon is
- * read-only and sees a single closure.
+ * A share to serve, whether its daemon serves it read-only, and whether it is
+ * the store's: the one whose daemon sees a single closure.
  */
 export interface Served extends Share {
+  readonly readOnly: boolean
   readonly store: boolean
 }
 
@@ -83,9 +90,9 @@ export const match = (
   declared: readonly Share[],
   expected: readonly Expected[],
 ): Result.Result<Array<Served>, string> => {
-  const wanted = new Map([storeShare, ...expected].map(share => [share.tag, share.source]))
+  const wanted = new Map([storeShare, ...expected].map(share => [share.tag, share]))
   for (const share of declared) {
-    const source = wanted.get(share.tag)
+    const source = wanted.get(share.tag)?.source
     if (source === undefined) {
       return Result.fail(`declares a share igloo did not ask for: ${share.tag}, of ${share.source}`)
     }
@@ -100,7 +107,13 @@ export const match = (
   }
   const missing = [...wanted.keys()].filter(tag => !declared.some(share => share.tag === tag))
   if (missing.length > 0) return Result.fail(`declares no share for ${missing.join(', ')}`)
-  return Result.succeed(declared.map(share => ({ ...share, store: share.tag === storeShare.tag })))
+  return Result.succeed(
+    declared.map(share => ({
+      ...share,
+      readOnly: wanted.get(share.tag)?.readOnly ?? true,
+      store: share.tag === storeShare.tag,
+    })),
+  )
 }
 
 /**
@@ -140,10 +153,11 @@ export const match = (
  * not need: Nix strips extended attributes, ACLs among them, from every path it
  * adds.
  *
- * `--readonly` on the store makes read-only the daemon's rule rather than the
- * guest's. The guest mounts the share read-write before stacking a read-only
- * mount on top, so without it the guest's own mount would be all that stood
- * between guest root and a tmpfs held in host memory.
+ * `--readonly` makes read-only the daemon's rule rather than the guest's, for
+ * the store and for each folder a project's `context` names. The guest mounts
+ * every share read-write, and the store with a read-only mount stacked on top,
+ * so without it the guest's own mount would be all that stood between guest
+ * root and a tmpfs held in host memory, or a folder of the user's.
  */
 export const argv = (options: {
   /** The ids the daemon runs as, which are the invoking user's. */
@@ -159,9 +173,9 @@ export const argv = (options: {
   '--seccomp=kill',
   '--thread-pool-size',
   String(options.threads),
+  ...(options.share.readOnly ? ['--readonly'] : []),
   ...(options.share.store
     ? [
-        '--readonly',
         '--translate-uid=host:65534:0:1',
         `--translate-uid=host:${String(options.owner.uid)}:0:1`,
         '--translate-gid=host:65534:0:1',

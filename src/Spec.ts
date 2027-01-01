@@ -1,4 +1,5 @@
 import type * as Secrets from './Secrets.ts'
+import type * as Virtiofs from './Virtiofs.ts'
 
 import * as path from 'node:path'
 
@@ -12,6 +13,11 @@ import * as Vm from './Vm.ts'
 export interface Facts {
   readonly iglooFlakePath: string
   readonly cid: number
+  /**
+   * The folders the policy names in `context`, resolved through links and
+   * checked (`Project.resolveContext`), in the policy's order.
+   */
+  readonly context: readonly { readonly name: string; readonly source: string }[]
   readonly diskImage: string
   readonly homeDir: string
   readonly label: string
@@ -41,6 +47,11 @@ export interface Plan {
    */
   readonly hostSide: string
   readonly runner: Flake.RunnerSpec
+  /**
+   * The shares the runner has to declare beside the store's, as the launch
+   * serves them: the runner's `shares`, each with whether it is read-only.
+   */
+  readonly shares: readonly Virtiofs.Expected[]
   /**
    * The upstream proxy and the user it authenticates as, as the text the drift
    * report hashes, or `undefined` for a VM whose broker has none, or that has
@@ -199,6 +210,19 @@ export const fromConfig = (
       : {}),
   }
 
+  // The workspace and the home, which the guest writes, and each folder the
+  // policy names in `context`, which it reads and cannot write.
+  const shares = [
+    { mountPoint: '/workspace', readOnly: false, source: facts.workspaceDir, tag: 'workspace' },
+    { mountPoint: '/root', readOnly: false, source: facts.homeDir, tag: 'home' },
+    ...facts.context.map(view => ({
+      mountPoint: `/context/${view.name}`,
+      readOnly: true,
+      source: view.source,
+      tag: `context-${view.name}`,
+    })),
+  ]
+
   const runner: Flake.RunnerSpec = {
     iglooFlakePath: facts.iglooFlakePath,
     brokerAuthority: answered ? facts.tlsAuthority : undefined,
@@ -209,10 +233,7 @@ export const fromConfig = (
     gitBroker: gitHosts.length === 0 ? undefined : { hosts: gitHosts },
     hostName: Flake.hostNameFrom(facts.label),
     mem: config.policy.mem,
-    shares: [
-      { mountPoint: '/workspace', source: facts.workspaceDir, tag: 'workspace' },
-      { mountPoint: '/root', source: facts.homeDir, tag: 'home' },
-    ],
+    shares: shares.map(({ mountPoint, source, tag }) => ({ mountPoint, source, tag })),
     sshAuthorizedKey: facts.publicKey,
     vcpu: config.policy.vcpu,
     // The CID has to reach the build and not just the connection: it is a
@@ -250,7 +271,16 @@ export const fromConfig = (
       ? undefined
       : `${Broker.proxyUrl(proxy)}${proxy.user === undefined ? '' : ` user=${proxy.user}`}`
 
-  return { broker, brokered, credentials, grants, hostSide, runner, upstreamProxy }
+  return {
+    broker,
+    brokered,
+    credentials,
+    grants,
+    hostSide,
+    runner,
+    shares: shares.map(({ readOnly, source, tag }) => ({ readOnly, source, tag })),
+    upstreamProxy,
+  }
 }
 
 /**

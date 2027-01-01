@@ -180,6 +180,15 @@ export type SecretDeclaration =
       readonly source: Secrets.Source
     }
 
+/**
+ * A host folder the guest reads at `/context/<name>`, as the policy names it:
+ * an absolute path, not yet resolved or checked against the filesystem.
+ */
+export interface ContextView {
+  readonly name: string
+  readonly path: string
+}
+
 /** The effective policy a VM is launched with, after composing the layers. */
 export interface Policy {
   /**
@@ -190,6 +199,11 @@ export interface Policy {
    * runs out instead, the kernel kills the broker first.
    */
   readonly brokerMem: number | undefined
+  /**
+   * Host folders the guest reads, each at `/context/<name>`, sorted by name.
+   * The project's alone, as `ports` are.
+   */
+  readonly context: readonly ContextView[]
   /**
    * The size of the VM's disk, in MiB, or `undefined` for a VM with none. The
    * disk is a file in the project's `.igloo/` that the guest mounts at
@@ -243,6 +257,7 @@ export interface UpstreamProxySetting {
  */
 const coreDefaults = {
   brokerMem: undefined,
+  context: [],
   disk: undefined,
   mem: 4096,
   modelServers: [],
@@ -264,6 +279,7 @@ const coreDefaults = {
  */
 const settings = new Map<string, 'both' | 'project'>([
   ['brokerMem', 'both'],
+  ['context', 'project'],
   ['disk', 'both'],
   ['mem', 'both'],
   ['modelServers', 'both'],
@@ -491,6 +507,56 @@ const readPorts = (
       published.push(publication)
     }
     return published
+  })
+
+/**
+ * The longest name a view may have. Its share's socket,
+ * `<hostName>-virtiofs-context-<name>.sock`, is bound by a path relative to
+ * the runtime directory, which has to fit `sun_path`'s 107 bytes with a host
+ * name of 63.
+ */
+const CONTEXT_NAME_MAX = 20
+
+/**
+ * The host folders the project names in `context`, by name. Each name is one
+ * path component under `/context` and part of its share's tag, so it is held to
+ * letters, digits and `-`. Each path is absolute, and not in the store, where a
+ * path written as `./notes` is copied when the policy is evaluated. Whether it
+ * exists and what it holds is for the launch to check.
+ */
+const readContext = (
+  where: string,
+  raw: unknown,
+): Result.Result<readonly ContextView[], ConfigError> =>
+  Result.gen(function* () {
+    const entries = asRecord(raw)
+    if (entries === undefined) {
+      return yield* bad(
+        `${where}: \`context\` must be an attribute set of names to folders, not ${JSON.stringify(raw)}. As in \`context.notes = "/home/you/notes";\`.`,
+      )
+    }
+    const views: ContextView[] = []
+    for (const [name, value] of Object.entries(entries)) {
+      const key = `context.${name}`
+      if (name.length > CONTEXT_NAME_MAX || !/^[A-Za-z0-9][A-Za-z0-9-]*$/.test(name)) {
+        return yield* bad(
+          `${where}: \`${key}\` is not a name a view can have. The guest reads it at /context/<name>, so a name is letters, digits and \`-\`, starts with a letter or a digit, and is at most ${String(CONTEXT_NAME_MAX)} long.`,
+        )
+      }
+      const folder = yield* readString(where, key, value)
+      if (!path.isAbsolute(folder)) {
+        return yield* bad(
+          `${where}: \`${key}\` must be an absolute path, not ${JSON.stringify(folder)}.${folder.startsWith('~') ? ` Nothing expands \`~\` in it; ${HOME_RELATIVE}.` : ''}`,
+        )
+      }
+      if (folder === Evaluation.STORE || folder.startsWith(`${Evaluation.STORE}/`)) {
+        return yield* bad(
+          `${where}: \`${key}\` is ${folder}, in the Nix store. A path written as \`./notes\` is copied there when the policy is evaluated, and the guest would read the copy rather than the folder; name it as a string instead, so it is read where it is: ${HOME_RELATIVE}.`,
+        )
+      }
+      views.push({ name, path: folder })
+    }
+    return views.toSorted((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
   })
 
 /** An attribute set, or `undefined` for anything else — including a list. */
@@ -1516,10 +1582,18 @@ export const compose = (layers: Layers): Result.Result<Composed, ConfigError> =>
         ? []
         : yield* readPorts(project.path, 'ports', project.values['ports'])
 
+    // The project's alone, as a port is: what its guest may read of this
+    // machine is decided beside the project, by whoever owns both.
+    const context =
+      project === undefined || !('context' in project.values)
+        ? []
+        : yield* readContext(project.path, project.values['context'])
+
     return {
       notes: [...unchosen, ...quiet],
       policy: {
         brokerMem,
+        context,
         disk,
         mem,
         modelServers,

@@ -1,4 +1,5 @@
 import { DateTime, Effect, FileSystem, Schema } from 'effect'
+import { readdir } from 'node:fs/promises'
 import * as path from 'node:path'
 
 import * as Cid from './Cid.ts'
@@ -197,6 +198,112 @@ export const refuseLinkedShares = Effect.fnUntraced(function* (project: Project)
       })
     }
   }
+})
+
+/** A host folder a guest reads, as its launch serves it: resolved through links. */
+export interface View {
+  readonly name: string
+  readonly source: string
+}
+
+/**
+ * The first project found at or below `dir`, by its marker, or `undefined`.
+ *
+ * No link is followed: the daemon serving a view has the view for its root, so
+ * a link in it leads the guest nowhere outside it, and what the guest reads is
+ * the tree beneath `dir` alone. A directory this cannot read is passed over,
+ * since the daemon, running as the same user, cannot read it either. `dir`
+ * itself has to be readable.
+ */
+const projectBelow = Effect.fnUntraced(function* (dir: string) {
+  const fs = yield* FileSystem.FileSystem
+  const entriesOf = (at: string) =>
+    Effect.tryPromise({
+      try: () => readdir(at, { withFileTypes: true }),
+      catch: () => new ProjectError({ message: `cannot read ${at}` }),
+    })
+  const pending = [dir]
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    const entries =
+      next === dir
+        ? yield* entriesOf(next)
+        : yield* entriesOf(next).pipe(Effect.orElseSucceed(() => []))
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue
+      const child = path.join(next, entry.name)
+      if (
+        entry.name === '.igloo' &&
+        (yield* fs.exists(path.join(child, 'project.json')).pipe(Effect.orElseSucceed(() => false)))
+      ) {
+        return next
+      }
+      pending.push(child)
+    }
+  }
+  return undefined
+})
+
+/**
+ * The folders a project's policy names in `context`, resolved through links
+ * and held to what a guest may read of the host. `where` is the policy file,
+ * which each message names.
+ *
+ * Refused: a folder that does not exist or is not a directory; one in the
+ * store, which the guest sees through its own share and no other; one inside a
+ * project's `.igloo/`; and one holding a project. A project's `.igloo/` holds
+ * the key the host reaches its guest with, and its `home/` is that guest's
+ * `/root`, where its agents keep their logins. Whether a project is held is
+ * decided at the launch, so one made beneath a view while its VM runs is not
+ * seen here.
+ */
+export const resolveContext = Effect.fnUntraced(function* (
+  where: string,
+  views: readonly { readonly name: string; readonly path: string }[],
+) {
+  const fs = yield* FileSystem.FileSystem
+  const resolved: Array<View> = []
+  for (const view of views) {
+    const setting = `${where}: \`context.${view.name}\` is ${view.path}`
+    const source = yield* fs
+      .realPath(view.path)
+      .pipe(
+        Effect.mapError(() => new ProjectError({ message: `${setting}, which does not exist.` })),
+      )
+    const info = yield* fs
+      .stat(source)
+      .pipe(Effect.mapError(() => new ProjectError({ message: `cannot read ${source}` })))
+    if (info.type !== 'Directory') {
+      return yield* new ProjectError({
+        message: `${setting}, which is not a folder. A view is a folder; name the one that holds it.`,
+      })
+    }
+    const leads = source === view.path ? '' : `, which leads to ${source}`
+    if (within(source, '/nix/store')) {
+      return yield* new ProjectError({
+        message: `${setting}${leads}, in the Nix store. The guest sees the store through its own share, which holds what the VM is built from and nothing else of it.`,
+      })
+    }
+    for (let current = source; ; current = path.dirname(current)) {
+      if (yield* fs.exists(path.join(current, MARKER)).pipe(Effect.orElseSucceed(() => false))) {
+        const outer = forRoot(current)
+        if (within(source, outer.iglooDir)) {
+          return yield* new ProjectError({
+            message: `${setting}${leads}, inside ${outer.iglooDir}, which holds the key the host reaches that project's VM with, and its guest's home. Name a folder in ${outer.workspaceDir} instead.`,
+          })
+        }
+      }
+      if (current === path.dirname(current)) break
+    }
+    const held = yield* projectBelow(source)
+    if (held !== undefined) {
+      const outer = forRoot(held)
+      return yield* new ProjectError({
+        message: `${setting}${leads}, which holds the project at ${held}. Its ${outer.iglooDir} holds the key the host reaches its VM with, and its guest's home, where its agents keep their logins. Name ${outer.workspaceDir}, or a folder in it, instead.`,
+      })
+    }
+    resolved.push({ name: view.name, source })
+  }
+  return resolved
 })
 
 /** A project, with what its marker says. */

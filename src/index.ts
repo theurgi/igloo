@@ -177,6 +177,12 @@ const specFor = Effect.fnUntraced(function* (input: { readonly cid: Option.Optio
     project: { root: project.root, workspaceDir: project.workspaceDir },
     userLayerDir,
   })
+  // Resolved and checked on every launch, since what a path leads to and what
+  // is beneath it can change between two.
+  const context = yield* Project.resolveContext(
+    Config.projectLayer(project.root).policy,
+    config.policy.context,
+  )
   const runtime = yield* runtimeDir(project.id)
   // Made, or found, only for a broker that answers a name: its authority is
   // built into the runner, so it has to exist before the plan does. It covers
@@ -192,6 +198,7 @@ const specFor = Effect.fnUntraced(function* (input: { readonly cid: Option.Optio
   const plan = Spec.fromConfig(config, {
     iglooFlakePath,
     cid: project.cid,
+    context,
     diskImage: project.diskImage,
     homeDir: project.homeDir,
     label: project.label,
@@ -286,7 +293,7 @@ const specFor = Effect.fnUntraced(function* (input: { readonly cid: Option.Optio
     projectRoot: project.root,
     runnerRootLink: project.runnerRootLink,
     runtimeDir: runtime,
-    shares: plan.runner.shares,
+    shares: plan.shares,
     unitEnv: { PATH: env['PATH'] ?? '' },
     // Both exist on Linux, which is all this runs on; the types allow for
     // platforms where they do not. -1 is an id nothing will accept.

@@ -658,3 +658,148 @@ describe('Project.init and find', () => {
     ),
   )
 })
+
+describe('Project.resolveContext', () => {
+  const where = '/home/you/api/igloo-policy.nix'
+  const refusal = <A>(result: Result.Result<A, { readonly message: string }>) =>
+    Result.isFailure(result) ? result.failure.message : ''
+  /** A scratch directory, resolved, so that what the check resolves compares equal. */
+  const scratch = Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    return yield* fs.realPath(yield* fs.makeTempDirectoryScoped())
+  })
+
+  it.effect('serves each folder where its links lead, by name', () =>
+    provided(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const dir = yield* scratch
+        const notes = path.join(dir, 'notes')
+        yield* fs.makeDirectory(path.join(notes, 'deep'), { recursive: true })
+        yield* fs.symlink(notes, path.join(dir, 'link'))
+        assert.deepStrictEqual(
+          yield* Project.resolveContext(where, [
+            { name: 'direct', path: notes },
+            { name: 'linked', path: path.join(dir, 'link') },
+          ]),
+          [
+            { name: 'direct', source: notes },
+            { name: 'linked', source: notes },
+          ],
+        )
+      }),
+    ),
+  )
+
+  it.effect("serves another project's workspace, or a folder in it", () =>
+    provided(
+      Effect.gen(function* () {
+        const dir = yield* scratch
+        const { project } = yield* Project.init(path.join(dir, 'other'))
+        const fs = yield* FileSystem.FileSystem
+        yield* fs.makeDirectory(path.join(project.workspaceDir, 'docs'))
+        const served = yield* Project.resolveContext(where, [
+          { name: 'other', path: project.workspaceDir },
+          { name: 'docs', path: path.join(project.workspaceDir, 'docs') },
+        ])
+        assert.strictEqual(served.length, 2)
+      }),
+    ),
+  )
+
+  it.effect('refuses a folder that is not there, or a file', () =>
+    provided(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const dir = yield* scratch
+        const file = path.join(dir, 'notes.md')
+        yield* fs.writeFileString(file, '')
+        assert.include(
+          refusal(
+            yield* Project.resolveContext(where, [
+              { name: 'gone', path: path.join(dir, 'gone') },
+            ]).pipe(Effect.result),
+          ),
+          `${where}: \`context.gone\` is ${path.join(dir, 'gone')}, which does not exist.`,
+        )
+        assert.include(
+          refusal(
+            yield* Project.resolveContext(where, [{ name: 'notes', path: file }]).pipe(
+              Effect.result,
+            ),
+          ),
+          'which is not a folder',
+        )
+      }),
+    ),
+  )
+
+  it.effect('refuses a link that leads into the store', () =>
+    provided(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const dir = yield* scratch
+        const link = path.join(dir, 'store')
+        yield* fs.symlink('/nix/store', link)
+        assert.include(
+          refusal(
+            yield* Project.resolveContext(where, [{ name: 'store', path: link }]).pipe(
+              Effect.result,
+            ),
+          ),
+          'which leads to /nix/store, in the Nix store',
+        )
+      }),
+    ),
+  )
+
+  it.effect("refuses a folder inside a project's .igloo/, its home among them", () =>
+    provided(
+      Effect.gen(function* () {
+        const dir = yield* scratch
+        const { project } = yield* Project.init(path.join(dir, 'other'))
+        for (const folder of [project.iglooDir, project.homeDir]) {
+          const message = refusal(
+            yield* Project.resolveContext(where, [{ name: 'x', path: folder }]).pipe(Effect.result),
+          )
+          assert.include(message, `inside ${project.iglooDir}`, folder)
+          assert.include(message, `Name a folder in ${project.workspaceDir} instead.`)
+        }
+      }),
+    ),
+  )
+
+  it.effect('refuses a folder holding a project, however deep, naming its workspace', () =>
+    provided(
+      Effect.gen(function* () {
+        const dir = yield* scratch
+        const { project } = yield* Project.init(path.join(dir, 'a', 'b', 'other'))
+        for (const folder of [dir, project.root]) {
+          const message = refusal(
+            yield* Project.resolveContext(where, [{ name: 'x', path: folder }]).pipe(Effect.result),
+          )
+          assert.include(message, `which holds the project at ${project.root}`, folder)
+          assert.include(message, `Name ${project.workspaceDir}, or a folder in it, instead.`)
+        }
+      }),
+    ),
+  )
+
+  it.effect('follows no link looking for a project, as the guest could not', () =>
+    provided(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const dir = yield* scratch
+        yield* Project.init(path.join(dir, 'other'))
+        const notes = path.join(dir, 'notes')
+        yield* fs.makeDirectory(notes)
+        yield* fs.symlink(path.join(dir, 'other'), path.join(notes, 'other'))
+        yield* fs.symlink(notes, path.join(notes, 'loop'))
+        assert.deepStrictEqual(
+          yield* Project.resolveContext(where, [{ name: 'notes', path: notes }]),
+          [{ name: 'notes', source: notes }],
+        )
+      }),
+    ),
+  )
+})
