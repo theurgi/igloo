@@ -283,6 +283,18 @@ and the devshell points `IGLOO_LANDLOCK` and `IGLOO_STORE_VIEW` at those builds,
 a devshell entered after it. The tests stand fakes in for both, so `bun run check` runs neither:
 `igloo doctor` runs each, and booting a VM runs both.
 
+## The artwork
+
+`docs/assets/` holds igloo's artwork: `igloo.svg`, the animated scene, `mark.svg`, the small mark
+for a favicon or avatar, and `wordmark.svg`. It is pixel art drawn by `scripts/artwork.ts`, which is
+its source, so a change to a figure is made there and the files regenerated, in the same commit:
+
+```sh
+bun scripts/artwork.ts
+```
+
+The artwork is under the repository's license, as the code is.
+
 ## Writing code
 
 - **Comments are for a reader with only the source.** Say why the code is as it is, where it
