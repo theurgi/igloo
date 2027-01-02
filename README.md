@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/igloo.svg" width="576" alt="A cyborg penguin walks into an igloo as snow falls">
+</p>
+
 # igloo
 
 igloo runs coding agents in per-project NixOS microVMs. Each project gets its own VM, configured
